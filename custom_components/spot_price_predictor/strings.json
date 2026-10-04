@@ -1,0 +1,63 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Select Region",
+        "description": "Choose the electricity market region for spot price prediction.",
+        "data": {
+          "region": "Region"
+        }
+      },
+      "operator": {
+        "title": "Electricity Operator & Tariffs",
+        "description": "Select your network operator or choose 'Custom' to enter your own rates. Day rate applies Mon-Fri 07:00-22:00, night rate applies at other times.",
+        "data": {
+          "operator": "Operator",
+          "seller_margin": "Energy seller's margin (EUR/kWh, excl. VAT, from your contract)",
+          "custom_day_rate": "Day transfer rate (EUR/kWh, excl. VAT)",
+          "custom_night_rate": "Night transfer rate (EUR/kWh, excl. VAT)",
+          "custom_vat": "VAT multiplier (e.g. 1.255 = 25.5%)",
+          "custom_energy_tax": "Energy tax (EUR/kWh)",
+          "nordpool_entity": "Nordpool sensor entity ID (e.g., sensor.nordpool_kwh_fi_eur_3_10_0255, leave empty to skip)",
+          "enable_pv_selling": "Enable PV selling price sensor",
+          "pv_sell_commission": "PV selling commission (EUR/kWh, e.g., 0.002 = 0.2 c/kWh)"
+        }
+      },
+      "optional_apis": {
+        "title": "Optional Data Sources",
+        "description": "Cross-border prices improve predictions using Swedish and Estonian price data — no API key needed. Fingrid nuclear data adds nuclear production information — requires a free API key from data.fingrid.fi.\n\nApexCharts dashboard example: https://github.com/watti-matti/spot-price-predictor/blob/main/docs/yaml_examples/apexcharts_dashboard.yaml",
+        "data": {
+          "fingrid_api_key": "Fingrid API key (optional, free at data.fingrid.fi)",
+          "enable_neighbor_prices": "Enable cross-border price data (Sweden SE1/SE3, Estonia)",
+          "enable_dtaci_dk": "Enable DtACI online calibration (adaptive D(k) prediction intervals + bias correction)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This integration is already configured. Use the Options button to change settings."
+    },
+    "error": {
+      "invalid_fingrid_key": "Invalid Fingrid API key. Register for free at data.fingrid.fi.",
+      "cannot_connect": "Cannot connect to API. Check your network connection."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Spot Price Predictor Settings",
+        "description": "Change your operator, tariffs, or API configuration. Select 'Custom' as operator to use your own day/night rates.",
+        "data": {
+          "operator": "Operator",
+          "seller_margin": "Energy seller's margin (EUR/kWh, excl. VAT, from your contract)",
+          "custom_day_rate": "Day transfer rate (EUR/kWh, excl. VAT)",
+          "custom_night_rate": "Night transfer rate (EUR/kWh, excl. VAT)",
+          "custom_vat": "VAT multiplier (e.g. 1.255 = 25.5%)",
+          "custom_energy_tax": "Energy tax (EUR/kWh)",
+          "enable_neighbor_prices": "Enable cross-border price data",
+          "enable_dtaci_dk": "Enable DtACI online calibration (adaptive D(k) prediction intervals + bias correction)",
+          "fingrid_api_key": "Fingrid API key"
+        }
+      }
+    }
+  }
+}

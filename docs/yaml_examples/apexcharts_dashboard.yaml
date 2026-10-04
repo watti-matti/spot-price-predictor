@@ -1,0 +1,321 @@
+# ApexCharts Dashboard for Spot Price Predictor
+# ================================================
+# Requires: custom:apexcharts-card (install via HACS Frontend)
+#
+# Shows:
+#   - L4 GPD POT fan-chart bands  (P5-P95 outer, P25-P75 inner — v2.5+)
+#   - Forecast consumer price (P50)
+#   - Actual consumer price from Nordpool (ground truth, when linked)
+#   - PV selling price (for solar panel owners, optional)
+#   - Weekly average reference line
+#   - Weighted wind speed (key price driver)
+#
+# For a richer, v2.11.0-aware dashboard that includes the D(k) duration
+# curves and PV-aware risk summary, see `forecast_v2_11_dashboard.yaml`
+# in this same directory.
+#
+# Configure your Nordpool entity in the integration settings.
+# Adjust entity names if your installation uses different names.
+
+# ── Status Card (place above the chart) ──────────────────────────
+# Shows last update time, active data sources, and staleness warning.
+# Copy this as a separate Markdown card in your dashboard.
+#
+# type: markdown
+# content: >
+#   **Last update:**
+#   {{ state_attr('sensor.spot_price_predictor_price_forecast', 'last_update')
+#      | as_datetime | relative_time }} ago
+#   | **Sources:**
+#   {{ state_attr('sensor.spot_price_predictor_price_forecast', 'data_sources_active') }}
+#   {% if state_attr('sensor.spot_price_predictor_price_forecast', 'stale') %}
+#   | Data is stale
+#   ({{ state_attr('sensor.spot_price_predictor_price_forecast', 'data_age_minutes') }} min old)
+#   {% endif %}
+
+type: custom:apexcharts-card
+graph_span: 7d
+experimental:
+  color_threshold: true
+show:
+  last_updated: true
+header:
+  show: true
+  show_states: true
+  colorize_states: true
+apex_config:
+  chart:
+    height: 500px
+    toolbar:
+      show: true
+    zoom:
+      enabled: true
+  stroke:
+    curve: smooth
+  xaxis:
+    type: datetime
+  legend:
+    position: top
+    horizontalAlign: left
+yaxis:
+  - id: price
+    opposite: false
+    min: 0
+    max: ~40
+    decimals: 1
+    apex_config:
+      forceNiceScale: true
+      title:
+        text: Price (c/kWh)
+  - id: wind
+    opposite: true
+    min: 0
+    max: ~25
+    decimals: 0
+    apex_config:
+      forceNiceScale: true
+      title:
+        text: Wind (m/s)
+span:
+  start: day
+  offset: +0d
+now:
+  show: true
+  label: Now
+series:
+  # ── L4 GPD POT fan-chart bands (v2.5+) ───────────────────────────
+  # Renders as two stacked area-fills creating the visible P5-P95 (outer)
+  # and P25-P75 (inner) bands behind the median forecast. White "knock-out"
+  # areas mask the lower edges so only the band ribbons remain visible.
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: price
+    name: P5-P95
+    type: area
+    curve: smooth
+    stroke_width: 0
+    color: "#3b82f6"
+    opacity: 0.10
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      extremas: false
+      datalabels: false
+    data_generator: |
+      const f = entity.attributes.forecast;
+      if (!f) return [];
+      return f.map(r => [new Date(r.timestamp).getTime(), (r.P95_eur_mwh / 1000) * 100]);
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: price
+    name: _p5_floor
+    type: area
+    curve: smooth
+    stroke_width: 0
+    color: "white"
+    opacity: 1.0
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      in_legend: false
+      extremas: false
+      datalabels: false
+    data_generator: |
+      const f = entity.attributes.forecast;
+      if (!f) return [];
+      return f.map(r => [new Date(r.timestamp).getTime(), (r.P5_eur_mwh / 1000) * 100]);
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: price
+    name: P25-P75
+    type: area
+    curve: smooth
+    stroke_width: 0
+    color: "#3b82f6"
+    opacity: 0.22
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      extremas: false
+      datalabels: false
+    data_generator: |
+      const f = entity.attributes.forecast;
+      if (!f) return [];
+      return f.map(r => [new Date(r.timestamp).getTime(), (r.P75_eur_mwh / 1000) * 100]);
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: price
+    name: _p25_floor
+    type: area
+    curve: smooth
+    stroke_width: 0
+    color: "white"
+    opacity: 1.0
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      in_legend: false
+      extremas: false
+      datalabels: false
+    data_generator: |
+      const f = entity.attributes.forecast;
+      if (!f) return [];
+      return f.map(r => [new Date(r.timestamp).getTime(), (r.P25_eur_mwh / 1000) * 100]);
+
+  # ── Actual Consumer Price (ground truth, includes all overhead) ──
+  # Source data may be 15-min resolution; resample to hourly for chart
+  - entity: sensor.spot_price_predictor_spot_electricity_price
+    yaxis_id: price
+    name: Actual Consumer Price
+    unit: c/kWh
+    type: area
+    curve: stepline
+    stroke_width: 2
+    color: lightblue
+    opacity: 0.6
+    float_precision: 2
+    extend_to: false
+    show:
+      in_header: true
+      in_chart: true
+      extremas: false
+      datalabels: false
+      legend_value: false
+    color_threshold:
+      - value: 5
+        color: "#8ee80e"
+      - value: 10
+        color: "#a0b40b"
+      - value: 15
+        color: "#b28008"
+      - value: 20
+        color: "#c44c05"
+      - value: 30
+        color: "#d61600"
+    data_generator: |
+      const timeline = entity.attributes.timeline;
+      if (!timeline) return [];
+      const hourly = {};
+      timeline.forEach(t => {
+        const d = new Date(t.timestamp);
+        const hk = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()).getTime();
+        if (!hourly[hk]) hourly[hk] = [];
+        hourly[hk].push(t.price_eur_kwh);
+      });
+      return Object.entries(hourly).map(([k, v]) => [
+        parseInt(k), Math.max(0, (v.reduce((a,b)=>a+b,0)/v.length) * 100)
+      ]).sort((a,b) => a[0]-b[0]);
+
+  # ── Forecast Consumer Price ────────────────────────────────────
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: price
+    name: Forecast Consumer Price
+    unit: c/kWh
+    color: grey
+    opacity: 1
+    stroke_width: 3
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      extremas: false
+      datalabels: false
+    color_threshold:
+      - value: 5
+        color: "#8ee80e"
+      - value: 8
+        color: "#b5cc09"
+      - value: 12
+        color: "#d4a006"
+      - value: 16
+        color: "#c44c05"
+      - value: 25
+        color: "#d61600"
+    data_generator: |
+      const forecast = entity.attributes.forecast;
+      if (!forecast) return [];
+      return forecast.map(f => [
+        new Date(f.timestamp).getTime(),
+        f.consumer_eur_kwh * 100
+      ]);
+
+  # ── PV Selling Price (optional, only if sensor exists) ─────────
+  # Remove this section if you don't have solar panels.
+  # Source data may be 15-min resolution; resample to hourly for chart
+  - entity: sensor.spot_price_predictor_spot_electricity_selling_price
+    yaxis_id: price
+    name: PV Selling Price
+    unit: c/kWh
+    type: line
+    curve: stepline
+    stroke_width: 1
+    color: "#fbbf24"
+    opacity: 0.7
+    extend_to: false
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      extremas: false
+      datalabels: false
+    data_generator: |
+      const timeline = entity.attributes.timeline;
+      if (!timeline) return [];
+      const hourly = {};
+      timeline.forEach(t => {
+        const d = new Date(t.timestamp);
+        const hk = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()).getTime();
+        if (!hourly[hk]) hourly[hk] = [];
+        hourly[hk].push(t.price_eur_kwh);
+      });
+      return Object.entries(hourly).map(([k, v]) => [
+        parseInt(k), Math.max(0, (v.reduce((a,b)=>a+b,0)/v.length) * 100)
+      ]).sort((a,b) => a[0]-b[0]);
+
+  # ── Forecast Week Average (reference line) ─────────────────────
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: price
+    name: Forecast Week Average
+    unit: c/kWh
+    color: orange
+    opacity: 0.8
+    stroke_width: 2
+    type: line
+    show:
+      legend_value: true
+      in_header: true
+      in_chart: true
+      extremas: false
+      datalabels: false
+    data_generator: >
+      const avg = entity.attributes.week_avg_eur_kwh * 100;
+
+      if (!avg) return [];
+
+      const forecast = entity.attributes.forecast;
+
+      if (!forecast || forecast.length === 0) return [];
+
+      return forecast.map(f => [new Date(f.timestamp).getTime(), avg]);
+
+  # ── Weighted Wind Speed Forecast ───────────────────────────────
+  - entity: sensor.spot_price_predictor_price_forecast
+    yaxis_id: wind
+    name: Wind Forecast (weighted)
+    unit: m/s
+    color: "#38bdf8"
+    opacity: 0.7
+    stroke_width: 2
+    show:
+      legend_value: false
+      in_header: false
+      in_chart: true
+      extremas: false
+      datalabels: false
+    data_generator: |
+      const forecast = entity.attributes.forecast;
+      if (!forecast || !forecast[0]?.wind) return [];
+      return forecast.map(f => [
+        new Date(f.timestamp).getTime(),
+        f.wind || 0
+      ]);
