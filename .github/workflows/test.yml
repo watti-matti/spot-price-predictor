@@ -1,6 +1,8 @@
 name: Tests
 
 on:
+  # Start a run from the Actions tab without a new commit.
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -8,7 +10,10 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moves to Ubuntu 26 on 2026-10-19, and CI
+    # should not change operating system under a release.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]

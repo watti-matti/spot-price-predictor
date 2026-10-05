@@ -33,7 +33,9 @@ concurrency:
 
 jobs:
   attach-zip:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moves to Ubuntu 26 on 2026-10-19, and CI
+    # should not change operating system under a release.
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out the released tag
         uses: actions/checkout@v4
