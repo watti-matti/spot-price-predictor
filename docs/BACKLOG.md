@@ -781,6 +781,40 @@ Until it is verified, offline harness gains cannot be assumed to
 transfer. This is the main reason not to promote a model release on
 harness numbers alone.
 
+### U1 — Scrolling the settings form can change the seller margin  *(fix in the next release)*
+
+Reported 2026-10-07 against v2.19.0. The Options dialog is a single
+22-field form that has to be scrolled. When it opens, the selected field
+is `seller_margin` (EUR/kWh), the first number field; the `operator`
+field above it is a dropdown. Turning the mouse wheel over a selected
+number field changes its value instead of scrolling the page, so
+scrolling down the form can silently change the margin, and Submit then
+saves it. The margin goes into every consumer price, so a changed value
+shifts all published prices with no visible error. The `operator` step
+of the initial setup has the same field order and the same risk.
+
+Not fixed in v2.19.0: the cause is in the Home Assistant frontend (which
+field gets focus, and how a number field reacts to the wheel), so a fix
+has to be checked in a running HA, not in unit tests.
+
+Candidate fixes, most robust first — 2 and 3 rest on assumptions about
+frontend behaviour that need checking:
+
+1. **Split Options into a menu** (`async_show_menu`): tariffs, data
+   sources, PV and consumption. Each form is then short enough not to
+   scroll, which removes the trigger whatever gets focus.
+2. **Put a non-number field first**, so the opening focus does not land
+   on a number field.
+3. **Use `NumberSelector(mode=BOX)` for the EUR/kWh fields** and check
+   whether HA's selector ignores the wheel. If it does not, use a
+   `TextSelector` and keep the `vol.Coerce(float)` range check on the
+   server.
+
+Acceptance test: in HA, open Options, scroll the whole form with the
+cursor over the fields, Submit without editing, and confirm
+`seller_margin` is unchanged in `.storage/core.config_entries`. Repeat
+for the initial setup flow.
+
 ---
 
 ## Testing gaps
