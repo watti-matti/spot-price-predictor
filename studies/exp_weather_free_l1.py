@@ -1,0 +1,877 @@
+"""How much is a weather-independent FI seasonal baseline worth, and does
+modulating it by nuclear service breaks add to that?
+
+THE IDEA. L1 (P_hour + P_day + P_week) is meant to hold calendar
+seasonality only. SPP fits it on the raw price. With 3-4 years per
+week-of-year bin, weather anomalies do not average out inside a bin:
+measured on SPP's own artifacts, about a third of the P_week amplitude is
+weather noise (studies/verify_wfree_assumptions.py). Nuclear service
+breaks recur in the same weeks each year (spring and late summer), so
+they are frozen into the bins as well.
+
+  weather-free L1   fit L1 on  price - W,       W = wind + solar + temp
+                    anomaly contribution from the L2 fit (backfitted)
+  nuclear-free L1   fit L1 on  price - W - N,   N = beta_nuc * deficit_GW
+                    The L1 becomes a full-availability baseline, and the
+                    forecast adds  beta_nuc * deficit  back as modulation.
+
+W uses DESEASONALISED weather, so the usual weather of a week stays in
+L1. Only the anomalies are removed. N uses the RAW deficit, because the
+point is a baseline at full nuclear availability.
+
+FACTORS (one refit per month; each fit is backfitted to convergence)
+
+  target   RAW    L1 on the price, as shipped
+           W      L1 on price - W
+           WN     L1 on price - W - N
+           N      L1 on price - N  (attribution: nuclear alone)
+  nuclear  +nuc   L2 has a deficit_GW column, sign-constrained >= 0
+  capacity blind  SPP's shipped physics features (fraction, W/m2)
+           cap    the same features times installed GW (DIAGNOSTIC: is
+                  the capacity-blind W the limiting factor?)
+  smooth   s5     P_week circular-smoothed over 5 bins
+           fKw    K-harmonic annual Fourier at the 53 week centres
+           fKd    K-harmonic annual Fourier, continuous in day of year
+  intraday HOURLY: one P_hour on UTC hour (default), local hour (hl), or
+                  one per day type (workday / Sat / Sun+holiday) on UTC
+                  (dtu) or local (dtl) hour
+  level    LEVEL: a second stage scaling the day-type swing by the day's
+                  forecast level, one beta (one) or per day type (dt)
+
+NUCLEAR FORM (NUC_FORMS): the nuclear columns are deficit x modulator,
+all >= 0. The forms are lin (flat), hdd (heating degrees), calm (low
+wind), tight (hdd + calm), gate (sigmoid of the model's own pre-nuclear
+price, --gate-mid/--gate-width) and tgate (all of them). The gate is a
+fixed point, solved in GATE_ITERS iterations.
+
+NUCLEAR INPUT AT FORECAST TIME (same fitted model, different inputs)
+
+  O  oracle       the realised deficit at the target hour. This is the
+                  upper bound, roughly what perfect UMM knowledge gives.
+                  Planned service breaks are published well ahead, so for
+                  them it is close to achievable.
+  P  persistence  the deficit at the origin hour, held over the horizon.
+                  Causal with today's data (Fingrid 188 is real time).
+  Z  zero         full availability assumed (deficit 0). This shows what
+                  the nuclear-free baseline does when no nuclear input
+                  is available.
+
+PROTOCOL. Daily origins at 06:00 UTC, 170 h horizon, monthly refit on
+data strictly before the scored month, training from 2023-01-01 (SPP's
+shipped L1 window start). Weather at the target is the historical
+forecast in the store. Neighbour prices are lagged 168 h. Y_fi_lag168 is
+used only where t-168 h is already published at the origin, and is zero
+otherwise. Softplus floor at -5. SPP's PerHourBiasCorrector is updated
+causally with each origin's 1-24 h forecasts once they are realised.
+No L3 AR term: production feeds it nothing usable, so every arm omits it.
+
+Run:  python studies/exp_weather_free_l1.py [--data-store DIR]
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+import time
+import types
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import lsq_linear
+
+REPO = Path(__file__).resolve().parent.parent
+CC = REPO / "custom_components" / "spot_price_predictor"
+sys.path.insert(0, str(CC))
+
+import seasonal_decomposition as sd          # noqa: E402
+import price_floor as pf                     # noqa: E402
+from holidays import build_holiday_set       # noqa: E402
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+
+def _load_per_hour_corrector():
+    """Import hourly_calibration without running the HA package __init__."""
+    pkg = "spp_cc"
+    if pkg not in sys.modules:
+        m = types.ModuleType(pkg)
+        m.__path__ = [str(CC)]
+        sys.modules[pkg] = m
+    name = f"{pkg}.hourly_calibration"
+    spec = importlib.util.spec_from_file_location(name, CC / "hourly_calibration.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod.PerHourBiasCorrector
+
+
+PerHourBiasCorrector = _load_per_hour_corrector()
+
+TRAIN_FROM = pd.Timestamp("2023-01-01", tz="UTC")   # --train-from overrides
+P90_FROM = pd.Timestamp("2023-01-01", tz="UTC")     # fixed, so runs stay comparable
+EVAL_START = pd.Timestamp("2024-07-01", tz="UTC")
+HORIZON = 170
+ORIGIN_HOUR = 6
+PUBLISHED_AHEAD_H = 15      # at 06 UTC, prices are known through 21 UTC today
+ALPHA = 1.0
+MAX_BACKFIT = 10
+BACKFIT_TOL = 0.1
+NUC_REF_WINDOW = "180D"     # trailing max = the fleet's available capacity
+OUTAGE_GW = 1.0
+PHYS_DEPTH = ("P_hour", "P_week")
+PHYS_SMOOTH = {"P_week": 7}
+SEASONAL = json.load(open(CC / "data" / "seasonal_components_default.json"))
+
+# name: (target, nuclear form, capacity-aware, P_week smoothing)
+# nuclear form: False, or one of NUC_FORMS (columns = deficit x modulator)
+FITS = {
+    "RAW":          ("RAW", False, False, 1),
+    "RAW+nuc":      ("RAW", "lin",  False, 1),
+    "W":            ("W",   False, False, 1),
+    "N+nuc":        ("N",   "lin",  False, 1),
+    "WN+nuc":       ("WN",  "lin",  False, 1),
+    "W_cap":        ("W",   False, True,  1),
+    "WN+nuc_cap":   ("WN",  "lin",  True,  1),
+    "W_s5":         ("W",   False, False, 5),
+    "WN+nuc_s5":    ("WN",  "lin",  False, 5),
+    "W_cap_s5":     ("W",   False, True,  5),
+    "WN+nuc_cap_s5": ("WN", "lin",  True,  5),
+    "W_cap_s9":     ("W",   False, True,  9),
+    # controls: is the gain the weather removal, or smoothing / capacity alone?
+    "RAW_s5":       ("RAW", False, False, 5),
+    "RAW_s9":       ("RAW", False, False, 9),
+    "RAW_cap":      ("RAW", False, True,  1),
+    "RAW_cap_s9":   ("RAW", False, True,  9),
+    "W_cap_s13":    ("W",   False, True,  13),
+    "WN+nuc_cap_s9": ("WN", "lin",  True,  9),
+    # state-dependent nuclear modulation: does a deficit bind only when tight?
+    "WN+hdd_cap_s9":   ("WN", "hdd",   True, 9),
+    "WN+calm_cap_s9":  ("WN", "calm",  True, 9),
+    "WN+tight_cap_s9": ("WN", "tight", True, 9),
+    "WN+gate_cap_s9":  ("WN", "gate",  True, 9),
+    "WN+tgate_cap_s9": ("WN", "tgate", True, 9),
+    # annual basis: Fourier instead of 53 smoothed bins
+    "W_cap_f3w":       ("W",  False,  True, "f3w"),
+    "WN+gate_cap_f2w": ("WN", "gate", True, "f2w"),
+    "WN+gate_cap_f3w": ("WN", "gate", True, "f3w"),
+    "WN+gate_cap_f4w": ("WN", "gate", True, "f4w"),
+    "WN+gate_cap_f6w": ("WN", "gate", True, "f6w"),
+    "WN+gate_cap_f3d": ("WN", "gate", True, "f3d"),
+    "WN+gate_cap_f4d": ("WN", "gate", True, "f4d"),
+    # intraday profile: one P_hour for all days, or one per day type
+    "RAW_dtl":            ("RAW", False,  False, 1),
+    "WN+gate_cap_s9_hl":  ("WN",  "gate", True,  9),
+    "WN+gate_cap_s9_dtu": ("WN",  "gate", True,  9),
+    "WN+gate_cap_s9_dtl": ("WN",  "gate", True,  9),
+    "WN+gate_cap_s9_dtl_lvl":   ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_lvldt": ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b2":    ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3":    ("WN", "gate", True, 9),
+}
+# Intraday profile per fit (default "utc" = SPP's single UTC P_hour).
+#   hl   one profile on LOCAL (Europe/Helsinki) hour: isolates DST
+#   dtu  one profile per day type (workday / Saturday / Sunday+holiday), UTC hour
+#   dtl  one profile per day type, local hour
+HOURLY = {"RAW_dtl": "dtl", "WN+gate_cap_s9_hl": "hl",
+          "WN+gate_cap_s9_dtu": "dtu", "WN+gate_cap_s9_dtl": "dtl",
+          "WN+gate_cap_s9_dtl_lvl": "dtl", "WN+gate_cap_s9_dtl_lvldt": "dtl",
+          "WN+gate_cap_s9_dtl_b2": "dtl", "WN+gate_cap_s9_dtl_b3": "dtl"}
+# Level-scaled intraday profile (second stage, on top of the finished model):
+#   price += beta * s(t) * (l(t) - l_bar) / l_bar
+# s = the day-type profile with its daily mean removed, l = the local-day
+# mean of the model's own forecast with s removed, l_bar = train mean price.
+#   one  one beta for every day type       dt  one beta per day type
+LEVEL = {"WN+gate_cap_s9_dtl_lvl": "one", "WN+gate_cap_s9_dtl_lvldt": "dt"}
+# Level-BLENDED intraday shape (second stage): one day-type profile per
+# price anchor, blended by the day's forecast level with piecewise-linear
+# weights. The final shape replaces the L1 day-type shape:
+#   price = p_full - s(t) + sum_k w_k(l) * prof_k[day type, local hour]
+# Each anchor profile has its daily mean removed, so only the SHAPE moves.
+BLEND = {"WN+gate_cap_s9_dtl_b2": (20.0, 80.0),
+         "WN+gate_cap_s9_dtl_b3": (10.0, 45.0, 100.0)}
+BLEND_RIDGE = 10.0
+HOLIDAYS = build_holiday_set(2021, 2028)
+# Modulators multiplying the deficit. All are known at the origin: the
+# weather ones come from the target-hour weather forecast, the gate from
+# the model's own price level before the nuclear term.
+NUC_FORMS = {
+    "lin":   ("one",),
+    "hdd":   ("one", "hdd"),
+    "calm":  ("one", "calm"),
+    "tight": ("one", "hdd", "calm"),
+    "gate":  ("one", "gate"),
+    "tgate": ("one", "hdd", "calm", "gate"),
+}
+GATE_MID, GATE_WIDTH = 60.0, 15.0     # EUR/MWh, from the regime split in run 2
+GATE_ITERS = 3
+PROD_PHI = float(json.load(open(CC / "data" / "spike_model_default.json"))["ar1_phi"])
+DEFAULT_FITS = ("RAW", "RAW+nuc", "W", "N+nuc", "WN+nuc", "W_cap", "WN+nuc_cap",
+                "W_s5", "WN+nuc_s5", "W_cap_s5", "WN+nuc_cap_s5", "W_cap_s9")
+FEATS = ["intercept", "Y_fi_lag168", "is_workday", "Y_wind", "Y_solar",
+         "Y_temp", "Y_se1_lag168", "Y_se3_lag168", "Y_ee_lag168",
+         "is_holiday"]
+I_WIND, I_SOLAR, I_TEMP, NB = 3, 4, 5, 10     # NB = number of base columns
+
+
+def nuc_columns(form, d, mods):
+    """deficit x modulator columns for a nuclear form ([] if none)."""
+    if not form:
+        return []
+    return [d * mods[m] for m in NUC_FORMS[form]]
+
+
+def gate(p):
+    return 1.0 / (1.0 + np.exp(-(p - GATE_MID) / GATE_WIDTH))
+
+
+# ── data ────────────────────────────────────────────────────────────
+
+def load_frame(store: Path) -> pd.DataFrame:
+    def hourly(name, cols=None):
+        d = pd.read_parquet(store / f"{name}.parquet")
+        d.index = pd.DatetimeIndex(d.index)
+        if d.index.tz is None:
+            d.index = d.index.tz_localize("UTC")
+        d = d.tz_convert("UTC")
+        if cols:
+            d = d[cols]
+        return d.resample("h").mean()
+
+    p = hourly("fi_prices").rename(columns={"price_eur_mwh": "fi"})
+    w = hourly("fi_weather")
+    n = hourly("fi_neighbor_prices", ["se1", "se3", "ee"])
+    g = hourly("fi_grid_data", ["nuclear_mw", "wind_capacity_mw",
+                                "solar_capacity_mw"])
+    df = pd.concat([p, w, n, g], axis=1, sort=True)
+    full = pd.date_range(df.index[0], df.index[-1], freq="h", tz="UTC")
+    df = df.reindex(full)                     # contiguous: shift == hours
+    df[["wind_capacity_mw", "solar_capacity_mw"]] = (
+        df[["wind_capacity_mw", "solar_capacity_mw"]].ffill())
+    df["nuclear_mw"] = df["nuclear_mw"].interpolate(limit=6)
+    return df
+
+
+def lag(a: np.ndarray, h: int) -> np.ndarray:
+    out = np.full_like(a, np.nan, dtype=float)
+    out[h:] = a[:-h]
+    return out
+
+
+def bounded_ridge(X, y, alpha, lo=None, hi=None):
+    p = X.shape[1]
+    A = np.vstack([X, np.sqrt(alpha) * np.eye(p)])
+    A[len(X), 0] = 0.0                                  # intercept unpenalised
+    b = np.concatenate([y, np.zeros(p)])
+    lb, ub = np.full(p, -np.inf), np.full(p, np.inf)
+    for i, v in (lo or {}).items():
+        lb[i] = v
+    for i, v in (hi or {}).items():
+        ub[i] = v
+    # QR first: the bounded problem is then 11 x 11 and solves in ms,
+    # with exactly the same least-squares objective up to a constant
+    Q, Rm = np.linalg.qr(A)
+    return lsq_linear(Rm, Q.T @ b, bounds=(lb, ub), method="bvls").x
+
+
+YEAR_DAYS = 365.25
+ISO_WEEKS = YEAR_DAYS / 7.0
+
+
+def _fourier(theta, K):
+    cols = [np.ones_like(theta)]
+    for k in range(1, K + 1):
+        cols += [np.cos(k * theta), np.sin(k * theta)]
+    return np.column_stack(cols)
+
+
+def _parse_annual(smooth):
+    """1 / odd int -> circular smoothing of P_week; 'f<K>w' / 'f<K>d' ->
+    a K-harmonic annual Fourier series, on the week index (w, deployable
+    as P_week[53]) or continuous in day of year (d, needs runtime code)."""
+    if isinstance(smooth, str) and smooth.startswith("f"):
+        return int(smooth[1:-1]), smooth[-1]
+    return None, None
+
+
+def _doy_theta(ts):
+    t = pd.DatetimeIndex(ts)
+    doy = (t.dayofyear.values - 1) + t.hour.values / 24.0
+    return 2 * np.pi * doy / YEAR_DAYS
+
+
+def _intraday_index(ts, hourly):
+    """(day type, hour) for the intraday profile. Day type on the local
+    calendar: 0 workday, 1 Saturday, 2 Sunday or public holiday."""
+    t = pd.DatetimeIndex(ts)
+    if t.tz is None:
+        t = t.tz_localize("UTC")
+    loc = t.tz_convert("Europe/Helsinki")
+    hour = (loc.hour if hourly in ("hl", "dtl") else t.hour).values
+    if hourly in ("dtu", "dtl"):
+        hol = pd.Index(loc.strftime("%Y-%m-%d")).isin(list(HOLIDAYS))
+        dtype = np.where(hol | (loc.weekday == 6), 2,
+                         np.where(loc.weekday == 5, 1, 0))
+    else:
+        dtype = np.zeros(len(t), dtype=int)
+    return dtype, hour
+
+
+def shape_part(ts, comp):
+    """The intraday day-type profile with each profile's daily mean removed."""
+    prof = np.asarray(comp["P_hour_dt"])
+    prof = prof - prof.mean(axis=1, keepdims=True)
+    dtype, hour = _intraday_index(ts, comp["hourly"])
+    return prof[dtype, hour], dtype
+
+
+def level_columns(s, dtype, lvl, lbar, mode):
+    z = s * (lvl - lbar) / lbar
+    if mode == "one":
+        return z[:, None]
+    return np.column_stack([z * (dtype == d) for d in range(3)])
+
+
+def anchor_weights(lvl, anchors):
+    """Piecewise-linear (hat) weights over the anchor levels; rows sum to 1."""
+    a = np.asarray(anchors, float)
+    x = np.clip(lvl, a[0], a[-1])
+    W = np.zeros((len(x), len(a)))
+    j = np.clip(np.searchsorted(a, x, side="right") - 1, 0, len(a) - 2)
+    t = (x - a[j]) / (a[j + 1] - a[j])
+    W[np.arange(len(x)), j] = 1 - t
+    W[np.arange(len(x)), j + 1] += t
+    return W
+
+
+def blend_design(dtype, hour, W):
+    """Columns: one indicator per (anchor, day type, hour), times its weight."""
+    cell = dtype * 24 + hour                         # 0..71
+    K = W.shape[1]
+    X = np.zeros((len(cell), K * 72))
+    rows = np.arange(len(cell))
+    for k in range(K):
+        X[rows, k * 72 + cell] = W[:, k]
+    return X
+
+
+def blend_shape(dtype, hour, W, prof):
+    """prof: (K, 3, 24) demeaned anchor profiles."""
+    return (W * prof[:, dtype, hour].T).sum(axis=1)
+
+
+def day_level(values, day_code):
+    """Mean of `values` over each local day present in the array."""
+    sums = np.bincount(day_code, weights=values)
+    cnts = np.bincount(day_code)
+    return (sums / np.maximum(cnts, 1))[day_code]
+
+
+def fit_l1(y, ts, smooth, hourly="utc"):
+    if hourly != "utc":
+        # day-type (or local-hour) intraday profile first, then P_day and
+        # P_week on the residual: the same sequential order as fit_components
+        y = np.asarray(y, float)
+        dtype, hour = _intraday_index(ts, hourly)
+        prof = np.zeros((3, 24))
+        for d in range(3):
+            for h in range(24):
+                m = (dtype == d) & (hour == h)
+                if m.any():
+                    prof[d, h] = float(y[m].mean())
+        r = y - prof[dtype, hour]
+        if _parse_annual(smooth)[0] is not None:
+            raise ValueError("day-type profiles are implemented for smoothed bins only")
+        comp = sd.fit_components(r, ts, depth=("P_day", "P_week"),
+                                 smooth={"P_week": smooth} if smooth > 1 else None)
+        comp["P_hour_dt"] = prof.tolist()
+        comp["hourly"] = hourly
+        return comp
+    K, mode = _parse_annual(smooth)
+    if K is None:
+        return sd.fit_components(y, ts, depth=("P_hour", "P_day", "P_week"),
+                                 smooth={"P_week": smooth} if smooth > 1 else None)
+    # same sequential order as fit_components: P_hour, P_day, then annual
+    comp = sd.fit_components(y, ts, depth=("P_hour", "P_day"))
+    r = np.asarray(y, float) - sd.compute_seasonal_part(ts, comp)
+    if mode == "w":
+        theta = 2 * np.pi * (sd._week_of_year_index(ts) + 0.5) / ISO_WEEKS
+    else:
+        theta = _doy_theta(ts)
+    coef = np.linalg.lstsq(_fourier(theta, K), r, rcond=None)[0]
+    if mode == "w":
+        centres = 2 * np.pi * (np.arange(53) + 0.5) / ISO_WEEKS
+        comp["P_week"] = (_fourier(centres, K) @ coef).tolist()
+    else:
+        comp["fourier_d"] = coef.tolist()
+    return comp
+
+
+def seas_part(ts, comp):
+    """compute_seasonal_part plus the continuous annual term, if any."""
+    out = sd.compute_seasonal_part(ts, {k: v for k, v in comp.items()
+                                        if k in ("P_hour", "P_day", "P_week")})
+    if "fourier_d" in comp:
+        c = np.asarray(comp["fourier_d"])
+        out = out + _fourier(_doy_theta(ts), (len(c) - 1) // 2) @ c
+    if "P_hour_dt" in comp:
+        dtype, hour = _intraday_index(ts, comp["hourly"])
+        out = out + np.asarray(comp["P_hour_dt"])[dtype, hour]
+    return out
+
+
+def annual_curve(comp):
+    """The annual component at the 53 week centres, for sd / replication."""
+    if "fourier_d" in comp:
+        c = np.asarray(comp["fourier_d"])
+        th = 2 * np.pi * (7 * np.arange(53) + 3.5) / YEAR_DAYS
+        return _fourier(th, (len(c) - 1) // 2) @ c
+    return np.asarray(comp["P_week"])
+
+
+def hac_t(d: np.ndarray, lag_: int = 7):
+    d = d[np.isfinite(d)]
+    m, T = float(d.mean()), len(d)
+    c = d - m
+    s = float(c @ c / T)
+    for l in range(1, lag_ + 1):
+        s += 2 * (1 - l / (lag_ + 1)) * float(c[l:] @ c[:-l] / T)
+    return m, m / np.sqrt(max(s, 1e-12) / T), T
+
+
+# ── main ────────────────────────────────────────────────────────────
+
+def main() -> None:
+    global GATE_MID, GATE_WIDTH, TRAIN_FROM
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-store", type=Path, default=REPO / "data_store")
+    ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
+    ap.add_argument("--nuclear", choices=("sustained", "hourly"), default="sustained")
+    ap.add_argument("--dump", action="store_true", help="also write per-hour rows")
+    ap.add_argument("--fits", default=",".join(DEFAULT_FITS),
+                    help="comma list from FITS; RAW is always included")
+    ap.add_argument("--tag", default="", help="suffix for the output files")
+    ap.add_argument("--ar-fits", default="", help="fits that also get L3 AR arms")
+    ap.add_argument("--train-from", default=None, help="training window start (UTC date)")
+    ap.add_argument("--gate-mid", type=float, default=GATE_MID)
+    ap.add_argument("--gate-width", type=float, default=GATE_WIDTH)
+    args = ap.parse_args()
+    GATE_MID, GATE_WIDTH = args.gate_mid, args.gate_width
+    if args.train_from:
+        TRAIN_FROM = pd.Timestamp(args.train_from, tz="UTC")
+    t_start = time.time()
+    keep = ["RAW"] + [f for f in args.fits.split(",") if f and f != "RAW"]
+    unknown = [f for f in keep if f not in FITS]
+    if unknown:
+        raise SystemExit(f"unknown fits: {unknown}")
+    for f in list(FITS):
+        if f not in keep:
+            del FITS[f]
+
+    df = load_frame(args.data_store)
+    idx = df.index
+    ts = idx.values
+    n = len(df)
+    yr = idx.year.values
+    print(f"frame {idx[0]} .. {idx[-1]}  ({n:,} hourly rows)")
+
+    fi = df["fi"].values
+    T = df["temperature_weighted"].values
+    loc = idx.tz_convert("Europe/Helsinki")
+    hol_set = build_holiday_set(2021, 2028)
+    is_hol = np.array([1.0 if d.strftime("%Y-%m-%d") in hol_set else 0.0 for d in loc])
+    is_wd = (loc.weekday < 5).astype(float) * (1 - is_hol)
+
+    # physics, exactly as the pipeline builds them
+    rho = (1 / (1 + np.exp(-(df["wind_speed_weighted"].values - 7.5) / 1.5))
+           * (101325 / (287.05 * (T + 273.15))) / 1.225)
+    ghi = df["solar_irradiance_weighted"].values
+    seff = ghi * (1 - 0.004 * np.maximum(0, T + 0.03 * ghi - 25))
+    wcap = df["wind_capacity_mw"].values / 1000
+    scap = df["solar_capacity_mw"].values / 1000
+    Yt = T - sd.compute_seasonal_part(ts, SEASONAL["components"]["temp"])
+    # tightness modulators for the nuclear interaction
+    hdd = np.maximum(0.0, 17.0 - T) / 10.0                      # heating demand
+    calm = 1.0 - 1 / (1 + np.exp(-(df["wind_speed_weighted"].values - 7.5) / 1.5))
+
+    # nuclear SERVICE BREAKS, not curtailment. Realised output also dips
+    # when the price is low or negative (economic curtailment), so an
+    # hourly deficit is partly CAUSED by the price. A service break is
+    # sustained: the fleet stays below its capacity for the whole day. So
+    # the deficit is measured on the 25 h max of output, which removes
+    # dips that recover within a day.
+    #   training / oracle : centred 25 h max at the target
+    #   persistence       : trailing 24 h max ending at the origin
+    # The hourly measure (--nuclear hourly) is kept for comparison.
+    nuc = pd.Series(df["nuclear_mw"].values * 4372.0, index=idx)
+    if args.nuclear == "sustained":
+        nuc_level = nuc.rolling(25, center=True, min_periods=12).max()
+        nuc_trail = nuc.rolling(24, min_periods=12).max()
+    else:
+        nuc_level = nuc_trail = nuc
+    nref = nuc_level.rolling(NUC_REF_WINDOW, min_periods=24 * 30).max()
+    deficit = ((nref - nuc_level).clip(lower=0) / 1000).values
+    deficit_trail = ((nref - nuc_trail).clip(lower=0) / 1000).values
+    nref_v = nref.values
+    nuc_level_v = nuc_level.values
+
+    day_code_all = pd.factorize(idx.tz_convert("Europe/Helsinki").strftime("%Y-%m-%d"))[0]
+
+    base_ok = (np.isfinite(fi) & np.isfinite(rho) & np.isfinite(seff)
+               & np.isfinite(Yt) & np.isfinite(deficit)
+               & np.isfinite(wcap) & np.isfinite(scap))
+    print(f"outage hours (deficit >= {OUTAGE_GW} GW) since 2023: "
+          f"{(deficit[idx >= TRAIN_FROM] >= OUTAGE_GW).mean():.1%}")
+
+    # scored arms: (fit, nuclear input, L3 AR mode)
+    #   AR "-"  none (all earlier runs)
+    #   ARp     production's L3: phi_prod^h * (actual - recorded raw forecast)
+    #           at the origin hour, the raw forecast being the previous
+    #           origin's lead-24 value, as update_with_actuals sets last_eta
+    #   ARn     proper nowcast residual: actual - this model's own forecast
+    #           for the origin hour, with phi fitted on the training residual
+    ar_fits = [f for f in args.ar_fits.split(",") if f]
+    variants = []
+    for f, (_, nucterm, _, _) in FITS.items():
+        ks = ("O", "P", "Z") if nucterm else ("-",)
+        variants += [(f, k, "-") for k in ks]
+        if f in ar_fits:
+            variants += [(f, "P" if nucterm else "-", a) for a in ("ARp", "ARn")]
+    vname = [f + (f"|{k}" if k != "-" else "") + (f"+{a}" if a != "-" else "")
+             for f, k, a in variants]
+    last_raw = {v: {} for v in vname}   # hour -> recorded raw forecast (ARp)
+    phi_fit = {}
+    corr = {v: PerHourBiasCorrector() for v in vname}
+    prev = {v: None for v in vname}     # last origin's (hours, raw forecasts)
+
+    rec = {k: [] for k in ("t", "o", "lead", "act", "def")}
+    pred = {v: [] for v in vname}
+    praw = {v: [] for v in vname}
+    fitlog = {f: [] for f in FITS}
+    last_fit = {}
+    LV = {}                              # level-scaling stage per fit
+
+    months = pd.date_range(EVAL_START, idx[-1] - pd.Timedelta(hours=HORIZON),
+                           freq="MS", tz="UTC")
+    for m0 in months:
+        m1 = m0 + pd.offsets.MonthBegin(1)
+        tr = np.asarray((idx >= TRAIN_FROM) & (idx < m0)) & base_ok
+        # neighbour L1s: shipped depth, refit on train
+        Yz = {}
+        for z in ("se1", "se3", "ee"):
+            depth = tuple(k for k in ("P_hour", "P_day", "P_week")
+                          if k in SEASONAL["components"][z])
+            okz = tr & np.isfinite(df[z].values)
+            c = sd.fit_components(df[z].values[okz], ts[okz], depth=depth)
+            Yz[z] = np.nan_to_num(lag(df[z].values - sd.compute_seasonal_part(ts, c), 168))
+
+        def phys_seasonal(v):
+            return sd.compute_seasonal_part(ts, sd.fit_components(
+                v[tr], ts[tr], depth=PHYS_DEPTH, smooth=PHYS_SMOOTH))
+
+        S = {"wind": phys_seasonal(rho), "solar": phys_seasonal(seff),
+             "wind_cap": phys_seasonal(rho * wcap),
+             "solar_cap": phys_seasonal(seff / 1000 * scap)}
+        Yw = {False: rho - S["wind"], True: rho * wcap - S["wind_cap"]}
+        Ys = {False: seff - S["solar"], True: seff / 1000 * scap - S["solar_cap"]}
+
+        origins = pd.date_range(m0 + pd.Timedelta(hours=ORIGIN_HOUR),
+                                m1 - pd.Timedelta(hours=1), freq="D", tz="UTC")
+        o_pos = [idx.get_loc(o) for o in origins if o in idx]
+
+        models = {}
+        for f, (target, nucterm, capw, smooth) in FITS.items():
+            hourly = HOURLY.get(f, "utc")
+            comp = fit_l1(fi[tr], ts[tr], smooth, hourly)
+            seas = seas_part(ts, comp)
+            k_nuc = len(NUC_FORMS[nucterm]) if nucterm else 0
+            lo = {NB + j: 0.0 for j in range(k_nuc)}   # a deficit cannot lower the price
+            hi = {I_WIND: 0.0, I_SOLAR: 0.0}
+            g_tr = np.zeros(n)                          # gate, refined below
+
+            def fit_l2(seas, g_tr):
+                Y = fi - seas
+                Xb = np.column_stack([
+                    np.ones(n), np.nan_to_num(lag(Y, 168)), is_wd,
+                    Yw[capw], Ys[capw], Yt, Yz["se1"], Yz["se3"], Yz["ee"], is_hol])
+                ok = tr & np.isfinite(Xb).all(1) & np.isfinite(Y)
+                if nucterm and "gate" in NUC_FORMS[nucterm]:
+                    # fixed point: the gate is the model's own pre-nuclear level
+                    cb = bounded_ridge(Xb[ok], Y[ok], ALPHA, hi=hi)
+                    g_tr = gate(pf.apply_floor(seas + Xb @ cb))
+                for _ in range(GATE_ITERS if nucterm and "gate" in NUC_FORMS[nucterm] else 1):
+                    mods = {"one": 1.0, "hdd": hdd, "calm": calm, "gate": g_tr}
+                    X = np.column_stack([Xb] + nuc_columns(nucterm, deficit, mods))
+                    cf = bounded_ridge(X[ok], Y[ok], ALPHA, lo=lo, hi=hi)
+                    g_tr = gate(pf.apply_floor(seas + Xb @ cf[:NB]))
+                return cf, X, g_tr
+
+            iters, delta = 0, 0.0
+            for it in range(MAX_BACKFIT):
+                cf, X, g_tr = fit_l2(seas, g_tr)
+                if target == "RAW":
+                    break
+                adj = np.zeros(n)
+                if "W" in target:
+                    adj += cf[I_WIND] * X[:, I_WIND] + cf[I_SOLAR] * X[:, I_SOLAR] + cf[I_TEMP] * Yt
+                if "N" in target:
+                    adj += X[:, NB:] @ cf[NB:]
+                comp = fit_l1((fi - adj)[tr], ts[tr], smooth, hourly)
+                seas_new = seas_part(ts, comp)
+                delta = float(np.nanmax(np.abs(seas_new - seas)))
+                seas, iters = seas_new, it + 1
+                if delta < BACKFIT_TOL:
+                    break
+            if target != "RAW":
+                # final L2 on the final L1, so seas + X @ cf rebuilds the price
+                cf, X, g_tr = fit_l2(seas, g_tr)
+            names = FEATS + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else [])
+            models[f] = (comp, seas, cf)
+            if f in ar_fits:
+                eta = fi - pf.apply_floor(seas + X @ cf)
+                e0, e1 = eta[:-1], eta[1:]
+                okp = tr[:-1] & tr[1:] & np.isfinite(e0) & np.isfinite(e1)
+                phi_fit[f] = float(np.corrcoef(e0[okp], e1[okp])[0, 1])
+            if f in LEVEL:
+                # second stage on the training residual of the finished model
+                s_all, dt_all = shape_part(ts, comp)
+                p_full = pf.apply_floor(seas + X @ cf)
+                okl = tr & np.isfinite(p_full)
+                lvl = day_level(np.where(okl, p_full - s_all, 0.0),
+                                np.where(okl, day_code_all, day_code_all.max() + 1))
+                lbar = float(np.mean(fi[okl]))
+                Z = level_columns(s_all, dt_all, lvl, lbar, LEVEL[f])
+                beta = np.linalg.lstsq(Z[okl], (fi - p_full)[okl], rcond=None)[0]
+                LV[f] = (beta, lbar)
+            if f in BLEND:
+                s_all, dt_all = shape_part(ts, comp)
+                _, hr_all = _intraday_index(ts, comp["hourly"])
+                p_full = pf.apply_floor(seas + X @ cf)
+                okl = tr & np.isfinite(p_full)
+                lvl = day_level(np.where(okl, p_full - s_all, 0.0),
+                                np.where(okl, day_code_all, day_code_all.max() + 1))
+                W = anchor_weights(lvl, BLEND[f])
+                Xs = blend_design(dt_all[okl], hr_all[okl], W[okl])
+                target = (fi - (p_full - s_all))[okl]
+                A = Xs.T @ Xs + BLEND_RIDGE * np.eye(Xs.shape[1])
+                prof = np.linalg.solve(A, Xs.T @ target).reshape(len(BLEND[f]), 3, 24)
+                prof = prof - prof.mean(axis=2, keepdims=True)
+                LV[f] = (prof, None)
+            fitlog[f].append({"month": str(m0.date()), "iters": iters,
+                              "delta": delta, "P_week_sd": float(np.std(annual_curve(comp))),
+                              "coef": dict(zip(names, map(float, cf))),
+                              "level_beta": ([float(b) for b in LV[f][0]] if f in LEVEL else None),
+                              "ar_phi": phi_fit.get(f),
+                              "blend_amplitude": ({str(a): [float(np.ptp(LV[f][0][k, d])) for d in range(3)]
+                                                   for k, a in enumerate(BLEND[f])} if f in BLEND else None)})
+            last_fit[f] = (comp, cf, tr.copy(), X)
+
+        # ── score every origin in the month ──────────────────────
+        for p0 in o_pos:
+            hs = np.arange(p0 + 1, min(p0 + 1 + HORIZON, n))
+            ok_h = base_ok[hs]
+            hs = hs[ok_h]
+            if len(hs) < HORIZON // 2:
+                continue
+            published = hs - 168 <= p0 + PUBLISHED_AHEAD_H
+            # capacity and nuclear reference frozen at the origin
+            dO = np.clip(nref_v[p0] - nuc_level_v[hs], 0, None) / 1000
+            dP = np.full(len(hs), deficit_trail[p0 - 1])
+            nuc_in = {"O": dO, "P": dP, "Z": np.zeros(len(hs)), "-": np.zeros(len(hs))}
+
+            rec["t"].append(hs); rec["o"].append(np.full(len(hs), p0))
+            rec["lead"].append(hs - p0); rec["act"].append(fi[hs])
+            rec["def"].append(deficit[hs])
+            hour = idx.hour.values[hs]
+
+            def predict(f, k, hh):
+                """Raw (floored, pre-corrector, pre-AR) forecast for hours hh."""
+                comp, seas, cf = models[f]
+                capw = FITS[f][2]
+                if capw:
+                    yw = rho[hh] * wcap[p0] - S["wind_cap"][hh]
+                    ys = seff[hh] / 1000 * scap[p0] - S["solar_cap"][hh]
+                else:
+                    yw, ys = Yw[False][hh], Ys[False][hh]
+                pub = hh - 168 <= p0 + PUBLISHED_AHEAD_H
+                lagv = np.where(pub, np.nan_to_num((fi - seas)[hh - 168]), 0.0)
+                Xb = np.column_stack([np.ones(len(hh)), lagv, is_wd[hh], yw, ys,
+                                      Yt[hh], Yz["se1"][hh], Yz["se3"][hh],
+                                      Yz["ee"][hh], is_hol[hh]])
+                nucterm = FITS[f][1]
+                d_in = {"O": np.clip(nref_v[p0] - nuc_level_v[hh], 0, None) / 1000,
+                        "P": np.full(len(hh), deficit_trail[p0 - 1]),
+                        "Z": np.zeros(len(hh)), "-": np.zeros(len(hh))}[k]
+                pre = seas[hh] + Xb @ cf[:NB]
+                mods = {"one": 1.0, "hdd": hdd[hh], "calm": calm[hh],
+                        "gate": gate(pf.apply_floor(pre))}
+                cols = nuc_columns(nucterm, d_in, mods)
+                raw = pf.apply_floor(pre + (np.column_stack(cols) @ cf[NB:] if cols else 0.0))
+                if f in LEVEL or f in BLEND:
+                    s_h, dt_h = shape_part(ts[hh], comp)
+                    codes = pd.factorize(day_code_all[hh])[0]
+                    lvl = day_level(raw - s_h, codes)
+                    if f in LEVEL:
+                        beta, lbar = LV[f]
+                        raw = pf.apply_floor(raw + level_columns(s_h, dt_h, lvl, lbar, LEVEL[f]) @ beta)
+                    else:
+                        prof, _ = LV[f]
+                        _, hr_h = _intraday_index(ts[hh], comp["hourly"])
+                        W = anchor_weights(lvl, BLEND[f])
+                        raw = pf.apply_floor(raw - s_h + blend_shape(dt_h, hr_h, W, prof))
+                return raw
+
+            cache = {}
+            for (f, k, a), v in zip(variants, vname):
+                if (f, k) not in cache:
+                    cache[(f, k)] = predict(f, k, hs)
+                raw = cache[(f, k)]
+                if a != "-":
+                    lead = (hs - p0).astype(float)
+                    eta = 0.0
+                    if a == "ARp":
+                        rec_p0 = last_raw[v].get(p0)
+                        if rec_p0 is not None and np.isfinite(fi[p0]):
+                            eta = fi[p0] - rec_p0
+                        phi = PROD_PHI
+                    else:
+                        if base_ok[p0]:
+                            eta = fi[p0] - predict(f, k, np.array([p0]))[0]
+                        phi = phi_fit[f]
+                    raw = pf.apply_floor(raw + phi ** lead * eta)
+                    last_raw[v] = dict(zip(hs[(hs - p0) <= 24].tolist(),
+                                           raw[(hs - p0) <= 24].tolist()))
+                # causal bias-corrector update: the previous origin's 1-24 h
+                # forecasts are realised by now
+                if prev[v] is not None:
+                    ph, pr = prev[v]
+                    for hh, fr in zip(ph, pr):
+                        if hh <= p0 and np.isfinite(fi[hh]):
+                            corr[v].update(fr, fi[hh], int(idx.hour[hh]))
+                cor = np.array([corr[v].correct(x, h) for x, h in zip(raw, hour)])
+                lead24 = (hs - p0) <= 24
+                prev[v] = (hs[lead24], raw[lead24])
+                pred[v].append(cor); praw[v].append(raw)
+        print(f"  {m0:%Y-%m}  origins {len(o_pos):2d}   "
+              + "  ".join(f"{f}:{fitlog[f][-1]['iters']}" for f in FITS
+                          if FITS[f][0] != "RAW"), flush=True)
+
+    R = pd.DataFrame({k: np.concatenate(v) for k, v in rec.items()})
+    for v in vname:
+        R[v] = np.concatenate(pred[v])
+        R[v + "#raw"] = np.concatenate(praw[v])
+    R["ts"] = idx[R["t"].values]
+    R["month"] = R["ts"].dt.strftime("%Y-%m")
+    R["lead_day"] = (R["lead"] - 1) // 24 + 1
+    mo = R["ts"].dt.month
+    R["season"] = np.select([mo.isin([12, 1, 2]), mo.isin([3, 4, 5]),
+                             mo.isin([6, 7, 8])], ["winter", "spring", "summer"],
+                            "autumn")
+    p90 = float(np.nanpercentile(fi[(idx >= P90_FROM) & (idx < EVAL_START)], 90))
+
+    def metrics(col, mask=None):
+        d = R if mask is None else R[mask]
+        e = d[col] - d["act"]
+        return {"mae": float(e.abs().mean()), "bias": float(e.mean()),
+                "rmse": float(np.sqrt((e ** 2).mean())), "n": int(len(d))}
+
+    out = {"protocol": {"train_from": str(TRAIN_FROM.date()),
+                        "eval": [str(EVAL_START.date()), str(R["ts"].max())],
+                        "origins": int(R["o"].nunique()), "scored_hours": int(len(R)),
+                        "horizon_h": HORIZON, "p90_threshold": p90,
+                        "outage_gw": OUTAGE_GW,
+                        "data_store": args.data_store.name,
+                        "nuclear_measure": args.nuclear},
+           "variants": {}, "dm_vs_RAW": {}, "segments": {}, "fits": {},
+           "replication": {}}
+    base = "RAW"
+    eb = (R[base] - R["act"]).abs().groupby(R["o"]).mean()
+    for v in vname:
+        m = metrics(v)
+        m["mae_raw"] = metrics(v + "#raw")["mae"]
+        m["bias_raw"] = metrics(v + "#raw")["bias"]
+        m["vs_RAW_pct"] = 100 * (1 - m["mae"] / metrics(base)["mae"])
+        m["p90_mae"] = metrics(v, R["act"] >= p90)["mae"]
+        m["band_0_20_mae"] = metrics(v, (R["act"] >= 0) & (R["act"] < 20))["mae"]
+        m["outage_mae"] = metrics(v, R["def"] >= OUTAGE_GW)["mae"]
+        m["normal_mae"] = metrics(v, R["def"] < OUTAGE_GW)["mae"]
+        m["outage_lt60_mae"] = metrics(v, (R["def"] >= OUTAGE_GW) & (R["act"] < 60))["mae"]
+        m["outage_ge60_mae"] = metrics(v, (R["def"] >= OUTAGE_GW) & (R["act"] >= 60))["mae"]
+        mb = (R[v] - R["act"]).groupby(R["month"]).mean()
+        m["mean_abs_monthly_bias"] = float(mb.abs().mean())
+        out["variants"][v] = m
+        if v != base:
+            ev = (R[v] - R["act"]).abs().groupby(R["o"]).mean()
+            d_, t_, T_ = hac_t((eb - ev).values)
+            out["dm_vs_RAW"][v] = {"d_mae": d_, "t": t_, "origins": T_}
+        out["segments"][v] = {
+            "season": {s: metrics(v, R["season"] == s)["mae"] for s in
+                       ("winter", "spring", "summer", "autumn")},
+            "lead_day": {int(k): float(g_) for k, g_ in
+                         (R[v] - R["act"]).abs().groupby(R["lead_day"]).mean().items()},
+            "month": {k: float(g_) for k, g_ in
+                      (R[v] - R["act"]).abs().groupby(R["month"]).mean().items()},
+        }
+    for f in FITS:
+        out["fits"][f] = {
+            "mean_iters": float(np.mean([r["iters"] for r in fitlog[f]])),
+            "max_final_delta": float(np.max([r["delta"] for r in fitlog[f]])),
+            "P_week_sd_last": fitlog[f][-1]["P_week_sd"],
+            "coef_last": fitlog[f][-1]["coef"],
+            "level_beta_path": [r["level_beta"] for r in fitlog[f]] if fitlog[f][-1]["level_beta"] else None,
+            "blend_amplitude_last": fitlog[f][-1].get("blend_amplitude"),
+            "ar_phi_last": fitlog[f][-1].get("ar_phi"),
+            "coef_path": {c: [r["coef"].get(c, 0.0) for r in fitlog[f]]
+                          for c in fitlog[f][-1]["coef"] if c.startswith(("Y_wind", "Y_solar", "Y_temp", "deficit"))},
+        }
+
+    # replication of the annual curve on the last training set, disjoint years
+    for f, (comp, cf, tr, Xf) in last_fit.items():
+        target, nucterm, capw, smooth = FITS[f]
+        adj = np.zeros(n)
+        if "W" in target:
+            adj += cf[I_WIND] * Xf[:, I_WIND] + cf[I_SOLAR] * Xf[:, I_SOLAR] + cf[I_TEMP] * Yt
+        if "N" in target:
+            adj += Xf[:, NB:] @ cf[NB:]
+        y = fi - adj
+        A = tr & np.isin(yr, [2023, 2025])
+        B = tr & np.isin(yr, [2024, 2026])
+        a = annual_curve(fit_l1(y[A], ts[A], smooth, HOURLY.get(f, "utc")))
+        b = annual_curve(fit_l1(y[B], ts[B], smooth, HOURLY.get(f, "utc")))
+        out["replication"][f] = float(np.corrcoef(a, b)[0, 1])
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    suffix = ("" if args.nuclear == "sustained" else "_hourly_nuclear") + args.tag
+    jpath = args.out / f"exp_weather_free_l1{suffix}.json"
+    if args.dump:
+        R.drop(columns=["ts"]).to_parquet(args.out / f"exp_weather_free_l1{suffix}_rows.parquet")
+    jpath.write_text(json.dumps(out, indent=1))
+
+    print(f"\nscored {len(R):,} hours over {R['o'].nunique()} origins, "
+          f"p90 threshold {p90:.1f}  ({time.time() - t_start:.0f}s)\n")
+    hdr = (f"{'variant':16s} {'MAE':>6s} {'raw':>6s} {'bias':>6s} {'p90+':>6s} "
+           f"{'0-20':>6s} {'outage':>6s} {'normal':>6s} {'|mb|':>5s} {'vsRAW':>7s} {'DM t':>6s}")
+    print(hdr)
+    for v in vname:
+        m = out["variants"][v]
+        t_ = out["dm_vs_RAW"].get(v, {}).get("t", float("nan"))
+        print(f"{v:16s} {m['mae']:6.2f} {m['mae_raw']:6.2f} {m['bias']:+6.2f} "
+              f"{m['p90_mae']:6.2f} {m['band_0_20_mae']:6.2f} {m['outage_mae']:6.2f} "
+              f"{m['normal_mae']:6.2f} {m['mean_abs_monthly_bias']:5.2f} "
+              f"{m['vs_RAW_pct']:+6.2f}% {t_:+6.2f}")
+    print("\nfits: iters / P_week sd / replication / wind solar temp nuc coefs (last month)")
+    for f in FITS:
+        z = out["fits"][f]; c = z["coef_last"]
+        print(f"  {f:12s} {z['mean_iters']:4.1f} {z['P_week_sd_last']:6.2f} "
+              f"{out['replication'][f]:6.3f}   {c['Y_wind']:8.3f} {c['Y_solar']:8.4f} "
+              f"{c['Y_temp']:7.3f}  "
+              + " ".join(f"{k}={v:.2f}" for k, v in c.items() if k.startswith("deficit")))
+    print(f"\nwrote {jpath}")
+
+
+if __name__ == "__main__":
+    main()
