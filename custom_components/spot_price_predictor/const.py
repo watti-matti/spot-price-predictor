@@ -283,6 +283,11 @@ FINGRID_NUCLEAR = 188                    # Real-time nuclear production (3-min)
 FINGRID_CONSUMPTION_FORECAST = 165       # Once-a-day consumption forecast (15-min)
 FINGRID_WIND_FORECAST = 246              # Once-a-day wind generation forecast (15-min)
 FINGRID_SOLAR_FORECAST = 247             # Once-a-day solar generation forecast (15-min)
+# v2.20.0: installed capacity for the capacity-aware wind/solar features.
+# Slow step series; a failed fetch must leave the value absent (the
+# pipeline then uses the model's train-time capacity), never 0.
+FINGRID_SOLAR_CAPACITY = 267             # PV capacity used in the solar forecast (daily)
+FINGRID_WIND_CAPACITY = 268              # Wind capacity used in the wind forecast (daily)
 
 # Normalization values for Fingrid data (max_value used for bounded
 # fraction-of-capacity series like nuclear_mw)

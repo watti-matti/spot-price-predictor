@@ -80,6 +80,20 @@ flowchart TB
   PT --> L4 --> FAN
 ```
 
+### v2.20.0 — what changed in the model
+
+The artifacts shipped from v2.20.0 use five additions. All of them are read from optional artifact blocks, so an older artifact runs the exact previous arithmetic (`tests/test_v2_20_model.py::test_legacy_artifacts_ignore_the_new_inputs`; the legacy fingerprint is unchanged):
+
+| term | where | what |
+|---|---|---|
+| weather-independent L1 | `seasonal_components_default.json` `components.fi` | fitted on `price − W − N` (W = wind + solar + temperature anomaly terms, N = nuclear term), backfitted with L2 until `max|Δseas| < 0.1` |
+| `P_hour_dt` | same | 3 × 24 intraday profile per day type (workday / Saturday / Sunday or public holiday, `seasonal_decomposition.day_type_index`) on the **local** hour; replaces the single UTC `P_hour`, which gave weekends the workday double peak. `P_week` is circular-smoothed over 9 weeks |
+| `Y_wind_gw`, `Y_solar_gw` | `spike_model_default.json` features + `capacity_reference` | the wind/solar proxies × installed GW (Fingrid #268 / #267, passed as `wind_capacity_mw` / `solar_capacity_mw`); a missing or non-positive value falls back to `capacity_reference`, never to 0 |
+| `nuclear` | spike artifact | `+ deficit_GW × (coef.one + coef.gate × σ((P_base − gate_mid)/gate_width))`; `P_base` is the forecast before the term. The deficit comes from `Pipeline.nuclear_deficit_gw(max24_mw)`: the fleet's trailing-24 h maximum hourly output (Fingrid #188) below the largest daily value of the last 180 days (persisted in `nuclear_reference.json`; artifact `reference_mw` until 30 days exist). `None` means full availability |
+| `intraday_blend` | spike artifact | demeaned shapes per (anchor 10/45/100 EUR/MWh, day type, local hour), interpolated by the day's own forecast level, replacing the L1 day-type shape |
+
+Order in `compute_forecast`: `seasonal + ridge` → `+ nuclear` → floor → blend → floor → `+ AR` → floor → bias corrector. Producer: `studies/build_weather_free_model.py` (also used by `retrain.py`). Evidence: `studies/results/exp_weather_free_l1.md`; production comparison through the real `Pipeline`: `studies/score_production_model.py`. The feature table below describes the v2.17.1 model, which `studies/backtest_harness.py` still re-implements (pinned to `tests/fixtures/v2_17_1`).
+
 ### L1 — Seasonal decomposition
 
 `Pipeline._seasonal_fi` and `Pipeline._deseasonalize_input` read additive hour + day + week components from `seasonal_components_default.json` and subtract them from FI price and temperature to produce deseasonalized residuals. Wind and solar use their own components from the spike artifact's `physics_seasonal` block, so training and inference deseasonalize them identically. Artifacts predating that block fall back to local mean-centering.

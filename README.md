@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.19.0-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.20.0-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -21,7 +21,9 @@
 - **Refit on demand** — the `spot_price_predictor.retrain_models` Home Assistant service refits the L1 seasonal, L2/L3/L4 spike, and (optionally) solar sub-model artifacts and reloads the pipeline without a Home Assistant restart.
 - **All data sources are free.** The integration ships pre-trained artifacts and works out of the box after picking your distribution operator.
 
-## Recent changes (v2.12 → v2.19)
+## Recent changes (v2.12 → v2.20)
+
+- **v2.20.0** — **new forecast model, about 12 % more accurate out-of-sample.** The seasonal baseline no longer carries weather or nuclear outages, weekends and holidays get their own intraday profile (the workday morning peak no longer appears on Saturdays), the daily shape deepens on expensive days, wind and solar scale with installed capacity, and nuclear service breaks raise the forecast when the market is tight. Against v2.19.0 on the months after the new model's training data: MAE 24.61 → 21.63 EUR/MWh, every lead day better, the top-decile price hours 78.8 → 59.2. The bias corrector and fan chart cold-start once (new model fingerprint). A Fingrid API key is recommended: without it, the capacity terms use the model's train-time values and the nuclear term stays off. See [docs/RELEASE_NOTES_v2.20.0.md](docs/RELEASE_NOTES_v2.20.0.md).
 
 - **v2.19.0** — new home: the project continues at [watti-matti/spot-price-predictor](https://github.com/watti-matti/spot-price-predictor); `HA-spot-price-predictor` is no longer maintained. The forecast is unchanged and the integration domain stays `spot_price_predictor`, so settings and entity IDs carry over. **Moving from the old repository:** in HACS, remove `HA-spot-price-predictor`, add `https://github.com/watti-matti/spot-price-predictor` as a custom repository (type *Integration*), download, and restart Home Assistant.
 - **v2.18.1** — `consumption_entity` smoothing had never worked: it queried the recorder synchronously on the event loop, once per forecast hour, and a bare `except` swallowed HA's blocking-call `RuntimeError` (145–170 logged tracebacks every update) while baseload silently fell back to `annual_consumption_kwh`. The value is now resolved once per update on the recorder executor, failures are logged and retried at most hourly, and the 23-hour cache is keyed on the real clock instead of forecast-hour timestamps. **If `consumption_entity` is set, baseload now follows that sensor.**
@@ -48,52 +50,64 @@
 The point forecast is produced by a four-layer pipeline implemented in [`custom_components/spot_price_predictor/pipeline.py`](custom_components/spot_price_predictor/pipeline.py) (class `Pipeline`). At each forecast hour h the pipeline computes:
 
 ```
-spot_eur_mwh(h) =  L1 seasonal_fi(h)         # additive hour+day+week pattern
-                 + L2 ridge(h)                # 9-feature physics + lagged cross-border Ridge
-                 + L3 φ^h · η(t₀−1)           # AR(1) momentum on the last residual
-                 - softplus_floor(−5)         # clamps deep negatives
-                 - hourly_bias_ema(h)         # DtACI bias corrector
+spot_eur_mwh(h) =  L1 seasonal_fi(h)          # day-type hour profile + day + smoothed week, weather-free
+                 + L2 ridge(h)                 # capacity-aware wind/solar, temperature, lagged neighbours
+                 + nuclear(h)                  # deficit_GW × price-level gate (service breaks)
+                 + intraday blend(h)           # the day's shape, set by its own price level
+                 + L3 φ^h · η(t₀−1)            # AR(1) momentum on the last residual
+                 → softplus_floor(−5)          # clamps deep negatives
+                 - hourly_bias_ema(h)          # per-hour bias corrector
 ```
+
+**L1 is weather-independent (v2.20.0).** The seasonal baseline is fitted on the price *minus* the weather and
+nuclear terms, iterated with L2, so the calendar curve no longer absorbs whatever the wind happened to do in a
+given week of 2024. It has one 24-hour profile per day type (workday, Saturday, Sunday or public holiday, on the
+local clock) and a 9-week-smoothed annual curve.
 
 The same point forecast is then passed through the **L4 GPD POT spike model**, which samples 500 paths from a Normal body + Generalized Pareto right/left tails to produce the per-hour `P5_eur_mwh` … `P95_eur_mwh` fan-chart bands.
 
-### L2 Ridge — the nine features
+### L2 Ridge — the features (v2.20.0)
 
 Defined as `RIDGE_FEATURES` in [`pipeline.py`](custom_components/spot_price_predictor/pipeline.py). The shipped `data/spike_model_default.json` lists the same order in its `ridge_features` field; the pipeline is feature-list-driven and always reads from the artifact.
 
 | # | Feature | Definition |
 |---|---|---|
 | 1 | `intercept` | constant 1 |
-| 2 | `Y_fi_lag168` | deseasonalized FI spot residual 7 days ago — own-lag memory of the local market regime |
-| 3 | `is_workday` | `weekday < 5` on the **local** (Europe/Helsinki) calendar, excluding public holidays |
-| 4 | `Y_sigmoid_wind_rho` | sigmoid wind-power curve scaled by relative air density: `σ((wind − 7.5) / 1.5) × ρ(T) / 1.225` |
-| 5 | `Y_solar_effective` | temperature-derated GHI: `GHI × (1 − 0.004 · max(0, T_cell − 25))` with `T_cell = T + 0.03 · GHI` |
-| 6 | `Y_temp` | deseasonalized temperature |
-| 7 | `Y_se1_lag168` | deseasonalized SE1 spot **168 h earlier** — Sweden zone 1 |
-| 8 | `Y_se3_lag168` | deseasonalized SE3 spot 168 h earlier — Sweden zone 3, the FennoSkan cable terminus |
-| 9 | `Y_ee_lag168` | deseasonalized EE spot 168 h earlier — Estonia, the Estlink terminus |
-| 10 | `is_holiday` | public-holiday flag on the local date |
+| 2 | `is_workday` | `weekday < 5` on the **local** (Europe/Helsinki) calendar, excluding public holidays |
+| 3 | `Y_wind_gw` | GW of potential wind generation: `σ((wind − 7.5) / 1.5) × ρ(T) / 1.225 × installed wind GW`, deseasonalized |
+| 4 | `Y_solar_gw` | GW of potential PV: temperature-derated GHI / 1000 W/m² × installed PV GW, deseasonalized |
+| 5 | `Y_temp` | deseasonalized temperature |
+| 6 | `Y_se1_lag168` | deseasonalized SE1 spot **168 h earlier** — Sweden zone 1 |
+| 7 | `Y_se3_lag168` | deseasonalized SE3 spot 168 h earlier — Sweden zone 3, the FennoSkan cable terminus |
+| 8 | `Y_ee_lag168` | deseasonalized EE spot 168 h earlier — Estonia, the Estlink terminus |
+| 9 | `is_holiday` | public-holiday flag on the local date |
+
+Outside the ridge, the artifact carries two more terms: the **nuclear** service-break term,
+`deficit_GW × 24.8 × σ((P_base − 60) / 15)`, where the deficit is the fleet's trailing-24 h maximum output below
+its recent capability, so price-driven curtailment does not count; and the **intraday blend**, one shape per day
+type at 10 / 45 / 100 EUR/MWh, interpolated by the day's forecast level.
 
 Two invariants the runtime enforces:
 
 - **Cross-border prices are lagged 168 h, never same-hour.** FI, SE1, SE3 and EE clear in the *same* day-ahead auction, so a same-hour neighbour price is never observable before the target it predicts. Guarded by `test_artifact_declares_no_same_hour_neighbour_features`.
 - **Wind and PV coefficients are constrained ≤ 0.** Zero-marginal-cost generation can only lower the price. The trainer fits under the constraint; `Pipeline._enforce_physics_signs` clamps any positive coefficient at load.
 
-Coefficients live in `data/spike_model_default.json` under `ridge_coef` (10 values — the intercept is **first**, and the artifact's `ridge_features` omits it).
+Coefficients live in `data/spike_model_default.json` under `ridge_coef` (the intercept is **first**, and the artifact's `ridge_features` omits it); the nuclear and blend terms are in its `nuclear` and `intraday_blend` blocks, installed capacity at train end in `capacity_reference`.
 
 ### Inputs the pipeline consumes
 
 | Input | Provided by |
 |---|---|
 | `wind` (m/s at 120 m), `solar` (GHI W/m²), `temp` (°C) | Open-Meteo, 7 capacity-weighted Finnish sites |
-| `Y_fi_lag168` | Recent FI spot history (cold-start = zero until the rolling history is 7 days deep) |
+| Installed wind / PV capacity | Fingrid #268 / #267 (falls back to the model's train-time capacity) |
+| Nuclear trailing-24 h maximum output | Fingrid #188 (no key → nuclear term off) |
 | Neighbour spot prices (SE1, SE3, EE) | elprisetjustnu.se + Elering, via `fetch_neighbor_prices()` |
 | Hourly seasonal components for FI / SE1 / SE3 / EE / temperature | `data/seasonal_components_default.json` |
 | Ridge β, AR(1) φ, GPD tail params, Normal-body μ/σ | `data/spike_model_default.json` |
 
 ### Inputs fetched but not currently consumed by the spot model
 
-The integration also fetches Fingrid datasets #188 / #165 / #246 / #247 and Nord Pool UMM nuclear-outage schedules. These streams feed the legacy duration model and some auxiliary diagnostics, but the canonical user-facing forecast is driven by the nine L2 features above. Re-introducing nuclear-deficit-related signals is treated as experimental work; the `experiment/extra-l2-features` branch documents the test results (nuclear features, even capacity-aware and as multiplicative coupling coefficients, did not pass the hedge gate on the 2023-2026 data window. Caveat recorded in docs/BACKLOG.md: those tests used Fingrid #188, which is *realised* production. Nord Pool prices *planned* availability from the UMM outage schedule, so the negative result is not conclusive).
+The integration also fetches Fingrid datasets #165 / #246 / #247 and Nord Pool UMM nuclear-outage schedules. These streams feed the legacy duration model and some auxiliary diagnostics. Nuclear enters the spot forecast since v2.20.0, but only as a *sustained* deficit gated by the price level: an hourly deficit from realised output is partly caused by the price (the fleet curtails in cheap hours), and a flat EUR/MWh per GW raised the cheap hours, which is why earlier nuclear features failed. UMM adds nothing over the real-time output for this form (studies/results/exp_weather_free_l1.md).
 
 ## Sensors Created
 
@@ -144,7 +158,20 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 | `confidence_band` | dict `{p5: [...], p95: [...]}` | L4 fan-chart bands per hour, in EUR/kWh. Risk-aware consumers can use these directly. |
 | `last_updated` | ISO timestamp | Coordinator cycle that produced this forecast. |
 
-**Empirical accuracy.** Replaying the deployed pipeline against the data store over 2023-01 → 2026-07 (30 989 hours, mean realised price **50.5 EUR/MWh**), producer [`studies/bias_corrector_warmup_study.py`](studies/bias_corrector_warmup_study.py):
+**Empirical accuracy, v2.20.0.** The real `Pipeline` with artifacts trained on 2023-01 … 2026-07-15, replayed
+on the months after that (2026-07-16 … 2026-11-02, 114 daily forecasts of 170 h), against v2.19.0 on the same
+rows ([`studies/score_production_model.py`](studies/score_production_model.py)):
+
+| model | MAE | top-decile hours | forecasts in the 0–20 EUR/MWh band |
+|---|--:|--:|--:|
+| v2.19.0 | 24.61 EUR/MWh | 78.8 | 8.83 |
+| **v2.20.0** | **21.63 EUR/MWh** | **59.2** | **7.74** |
+
+Over the longer 2024-07 … 2026-11 window, where v2.19.0 is largely in-sample, the monthly-refit equivalent is
++9.6 % (DM t +4.54) and better at every lead day. The shipped artifacts are then refitted on everything to
+2026-11-02. The history below is for v2.18/v2.19.
+
+**Empirical accuracy, v2.18–v2.19.** Replaying the deployed pipeline against the data store over 2023-01 → 2026-07 (30 989 hours, mean realised price **50.5 EUR/MWh**), producer [`studies/bias_corrector_warmup_study.py`](studies/bias_corrector_warmup_study.py):
 
 | state | MAE | bias | R² |
 |---|--:|--:|--:|
@@ -286,8 +313,12 @@ data:
 
 | Artifact | Produced by | Layers it carries |
 |---|---|---|
-| `data/seasonal_components_default.json` | `studies/build_seasonal_components.py` | L1 — hour / day / week components for FI price and temperature |
-| `data/spike_model_default.json` | `studies/v2513_layer4_spike_model.py` | L2 Ridge `ridge_coef`, L3 `ar1_phi`, L4 `gpd_left` / `gpd_right` + Normal-body stats |
+| `data/seasonal_components_default.json` | `studies/build_weather_free_model.py` | L1 — weather-free FI components (day-type hour profile, day, week) plus neighbour and temperature components |
+| `data/spike_model_default.json` | `studies/build_weather_free_model.py` | L2 Ridge `ridge_coef`, L3 `ar1_phi`, L4 tails, `capacity_reference`, `nuclear`, `intraday_blend` |
+
+`seasonal` and `spike` are one model since v2.20.0: requesting either refits both, from `data_store/`, on
+2023-01 onward (the 2021–2022 crisis years were measured to make it worse), and the result is validated before
+it is installed.
 | `data/solar_submodel_default.json` | `studies/v253_solar_submodel.py` | Clear-sky × cloudiness solar production sub-model (used by PV-aware path) |
 
 On completion the service fires the `spot_price_predictor_models_retrained` Home Assistant event so automations can react.

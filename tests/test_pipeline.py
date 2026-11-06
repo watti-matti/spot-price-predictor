@@ -83,16 +83,15 @@ def test_pipeline_loads_shipped_artifacts(tmp_path: Path) -> None:
     """Construction must succeed against the production artifacts and
     populate Ridge coef / AR(1) phi / L4 GPD params."""
     p = _make_pipeline(tmp_path)
-    # v2.17.0 — intercept + 10 Ridge features: 5 core, 3 LAGGED neighbour
-    # zones (same-hour prices leak the target), plus the two demand
-    # inputs (lagged net load, public-holiday flag).
-    assert p._ridge_coef.shape == (10,)
+    # v2.20.0: intercept + 8 features. Capacity-aware wind/solar (GW),
+    # the 3 LAGGED neighbour zones, and the demand flags. Y_fi_lag168 is
+    # gone: the coordinator never supplies it.
+    assert p._ridge_coef.shape == (len(p._features),)
     assert tuple(p._features) == (
-        "intercept", "Y_fi_lag168", "is_workday",
-        "Y_sigmoid_wind_rho", "Y_solar_effective", "Y_temp",
-        "Y_se1_lag168", "Y_se3_lag168", "Y_ee_lag168",
-        "is_holiday",
+        "intercept", "is_workday", "Y_wind_gw", "Y_solar_gw", "Y_temp",
+        "Y_se1_lag168", "Y_se3_lag168", "Y_ee_lag168", "is_holiday",
     )
+    assert p._nuclear is not None and p._blend is not None
     assert -1.0 < p._ar1_phi < 1.0
     assert isinstance(p._gpd_right, dict)
     assert p._eta_sigma > 0
@@ -396,8 +395,12 @@ def test_shipped_artifact_obeys_zero_marginal_cost_signs() -> None:
          / "spike_model_default.json").read_text()
     )
     feats = ["intercept"] + list(art["ridge_features"])
+    # one wind and one solar form must be present (capacity-blind or GW)
+    assert {"Y_sigmoid_wind_rho", "Y_wind_gw"} & set(feats), "no wind feature"
+    assert {"Y_solar_effective", "Y_solar_gw"} & set(feats), "no solar feature"
     for name in pipeline_mod.NON_POSITIVE_FEATURES:
-        assert name in feats, f"{name} missing from shipped ridge_features"
+        if name not in feats:
+            continue
         c = float(art["ridge_coef"][feats.index(name)])
         assert c <= 0.0, (
             f"{name} coefficient {c:+.6f} > 0 — the shipped model would raise "
@@ -412,7 +415,8 @@ def test_runtime_clamps_a_positive_physics_coefficient(tmp_path: Path) -> None:
     data_dir = REPO / "custom_components" / "spot_price_predictor" / "data"
     art = json.loads((data_dir / "spike_model_default.json").read_text())
     feats = ["intercept"] + list(art["ridge_features"])
-    art["ridge_coef"][feats.index("Y_solar_effective")] = +0.5   # inverted
+    solar = "Y_solar_gw" if "Y_solar_gw" in feats else "Y_solar_effective"
+    art["ridge_coef"][feats.index(solar)] = +0.5   # inverted
     bad = tmp_path / "data"
     bad.mkdir()
     for f in data_dir.glob("*.json"):
@@ -420,7 +424,7 @@ def test_runtime_clamps_a_positive_physics_coefficient(tmp_path: Path) -> None:
     (bad / "spike_model_default.json").write_text(json.dumps(art),
                                                   encoding="utf-8")
     p = pipeline_mod.Pipeline(data_dir=bad, storage_dir=tmp_path / "state")
-    assert p._ridge_coef[p._features.index("Y_solar_effective")] == 0.0
+    assert p._ridge_coef[p._features.index(solar)] == 0.0
 
 
 def test_forecast_never_rises_with_more_irradiance(tmp_path: Path) -> None:
@@ -494,8 +498,13 @@ def test_neighbour_features_read_the_lagged_hour(tmp_path: Path) -> None:
 
     Feeding a spike whose position corresponds to t-168h must move the
     forecast at t; the same spike aligned to t must not.
+
+    Checked on the v2.17.1 artifacts: from v2.20.0 the day's forecast
+    level sets the blended intraday shape, so one input legitimately moves
+    the other hours of its day a little (checked separately below).
     """
-    p = _make_pipeline(tmp_path)
+    p = pipeline_mod.Pipeline(REPO / "tests" / "fixtures" / "v2_17_1",
+                              tmp_path / "state")
     n = 24 + pipeline_mod.NEIGHBOUR_LAG_HOURS
     ts = _hourly_timestamps(n)
     wind = np.full(n, 6.0); solar = np.zeros(n); temp = np.full(n, 5.0)
@@ -703,11 +712,12 @@ def test_workday_flag_moves_the_forecast_at_the_local_boundary(
     tmp_path: Path,
 ) -> None:
     """Behavioural guard: the hour that flips must actually change the
-    forecast, by roughly the shipped is_workday coefficient."""
-    p = _make_pipeline(tmp_path)
-    art = json.loads(
-        (REPO / "custom_components" / "spot_price_predictor" / "data"
-         / "spike_model_default.json").read_text())
+    forecast, by roughly the is_workday coefficient. Checked on v2.17.1,
+    where the workday level is an L2 coefficient; from v2.20.0 it lives
+    in the per-day-type L1 profile (tests/test_v2_20_model.py)."""
+    legacy = REPO / "tests" / "fixtures" / "v2_17_1"
+    p = pipeline_mod.Pipeline(legacy, tmp_path / "state")
+    art = json.loads((legacy / "spike_model_default.json").read_text())
     coef = float(art["ridge_coef"][
         (["intercept"] + list(art["ridge_features"])).index("is_workday")])
     base = dict(wind=np.full(2, 6.0), solar=np.zeros(2), temp=np.full(2, 5.0),

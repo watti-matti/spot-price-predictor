@@ -3,10 +3,10 @@
     "prices": {
       "file": "fi_prices.parquet",
       "source": "Sahkotin FI spot price",
-      "rows": 35040,
-      "start": "2022-08-13 04:00:00+00:00",
-      "end": "2026-08-12 03:00:00+00:00",
-      "content_sha256": "215046ca6cf47499",
+      "rows": 43799,
+      "start": "2021-11-03 20:00:00+00:00",
+      "end": "2026-11-02 19:00:00+00:00",
+      "content_sha256": "be653f0235258751",
       "columns": [
         "price_eur_mwh"
       ]
@@ -14,10 +14,10 @@
     "weather": {
       "file": "fi_weather.parquet",
       "source": "Open-Meteo historical-forecast (7 FI sites, weighted)",
-      "rows": 35060,
-      "start": "2022-08-13 04:00:00+00:00",
-      "end": "2026-08-12 23:00:00+00:00",
-      "content_sha256": "28c105bb71c1bf25",
+      "rows": 43804,
+      "start": "2021-11-03 20:00:00+00:00",
+      "end": "2026-11-02 23:00:00+00:00",
+      "content_sha256": "698029745ed0d2a2",
       "columns": [
         "wind_speed_weighted",
         "solar_irradiance_weighted",
@@ -27,10 +27,10 @@
     "neighbor": {
       "file": "fi_neighbor_prices.parquet",
       "source": "elprisetjustnu SE1/SE3 + Elering EE",
-      "rows": 57810,
-      "start": "2022-08-13 04:00:00+00:00",
-      "end": "2026-08-12 21:45:00+00:00",
-      "content_sha256": "acac2ee394b88649",
+      "rows": 72463,
+      "start": "2021-11-03 20:00:00+00:00",
+      "end": "2026-11-02 23:00:00+00:00",
+      "content_sha256": "a49c37156045671a",
       "columns": [
         "se1",
         "se3",
@@ -40,25 +40,37 @@
     "grid": {
       "file": "fi_grid_data.parquet",
       "source": "Fingrid 188/165/246/247/267",
-      "rows": 35040,
-      "start": "2022-08-13 04:00:00+00:00",
-      "end": "2026-08-12 03:00:00+00:00",
-      "content_sha256": "3153a30bcca53725",
+      "rows": 43799,
+      "start": "2021-11-03 20:00:00+00:00",
+      "end": "2026-11-02 19:00:00+00:00",
+      "content_sha256": "d40c9c711f86379c",
       "columns": [
         "nuclear_mw",
         "consumption_mw",
         "wind_forecast_mw",
         "solar_forecast_mw",
         "solar_capacity_mw",
-        "wind_capacity_mw"
+        "wind_capacity_mw",
+        "ntc_se1_fi_mw",
+        "ntc_fi_se1_mw",
+        "ntc_se3_fi_mw",
+        "ntc_fi_se3_mw",
+        "ntc_ee_fi_da_mw",
+        "ntc_fi_ee_da_mw",
+        "flow_fi_se1_mw",
+        "flow_fi_se3_mw",
+        "flow_fi_ee_mw",
+        "wind_actual_mw",
+        "consumption_actual_mw",
+        "flow_fi_no_mw"
       ]
     }
   },
-  "snapshot_id": "85fe2b59dbb7f630",
-  "updated_at": "2026-08-12T04:00:00+00:00",
+  "snapshot_id": "3237778eff51392c",
+  "updated_at": "2026-11-06T17:00:00+00:00",
   "window": {
-    "start": "2022-08-13T04:00:00+00:00",
-    "end": "2026-08-12T04:00:00+00:00",
-    "years": 4
+    "start": "2021-11-03 20:00:00+00:00",
+    "end": "2026-11-02 23:00:00+00:00",
+    "years": 5
   }
 }

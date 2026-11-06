@@ -6,7 +6,10 @@ while the field saw *over*-prediction. Every model experiment is judged
 against this harness, so if its reference config drifts from
 `Pipeline.compute_forecast` the conclusions drift with it.
 
-This test pins them together on synthetic inputs. It also catches the
+This test pins them together on synthetic inputs. The harness
+re-implements the v2.17.1 arithmetic, so it is pinned to that model's
+artifacts (tests/fixtures/v2_17_1). v2.20+ artifacts are scored through the
+real `Pipeline` by studies/score_production_model.py, which cannot drift. It also catches the
 failure that let the drift go unnoticed for three releases: between
 v2.17.0 and v2.18.0 the harness asserted an eight-feature list against a
 nine-feature artifact and could not run at all.
@@ -26,6 +29,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 SPP = REPO / "custom_components" / "spot_price_predictor"
+LEGACY = REPO / "tests" / "fixtures" / "v2_17_1"
 
 # Import the pipeline as a package member (it uses `from . import ...`).
 _pkg = types.ModuleType("spp_parity")
@@ -50,9 +54,9 @@ def _harness_production_fn():
         "np": np, "pd": pd, "json": json,
         "sd": sys.modules["spp_parity.seasonal_decomposition"],
         "_pf": sys.modules["spp_parity.price_floor"],
-        "DATA_DIR": SPP / "data",
+        "DATA_DIR": LEGACY,
         "SEASONAL_ARTIFACT": json.loads(
-            (SPP / "data" / "seasonal_components_default.json").read_text(
+            (LEGACY / "seasonal_components_default.json").read_text(
                 encoding="utf-8")),
         "NEIGHBOUR_LAG_HOURS": 168,
         "PRICE_FLOOR": -5.0,
@@ -94,7 +98,7 @@ def test_harness_production_matches_pipeline(synthetic, tmp_path):
     harness_pred = _harness_production_fn()(df)
 
     # --- pipeline side: same inputs, neighbours pre-lagged by the caller ---
-    p = pipeline_mod.Pipeline(data_dir=SPP / "data", storage_dir=tmp_path)
+    p = pipeline_mod.Pipeline(data_dir=LEGACY, storage_dir=tmp_path)
     hol = {z: pd.Series(v, index=idx).shift(lag).fillna(0.0).values
            for z, v in nb.items()}
     is_holiday = np.zeros(n)          # March 2026 window has none
@@ -122,14 +126,14 @@ def test_harness_production_matches_pipeline(synthetic, tmp_path):
     )
 
 
-def test_harness_feature_list_matches_the_shipped_artifact():
+def test_harness_feature_list_matches_the_legacy_artifact():
     """The mismatch that silently broke the harness for three releases."""
     src = (REPO / "studies" / "backtest_harness.py").read_text(encoding="utf-8")
     ns: dict = {}
     start = src.index("FEATS = [")
     exec(src[start:src.index("\n", src.index("]", start))], ns)
     art = json.loads(
-        (SPP / "data" / "spike_model_default.json").read_text(encoding="utf-8"))
+        (LEGACY / "spike_model_default.json").read_text(encoding="utf-8"))
     assert ns["FEATS"] == list(art["ridge_features"]), (
         "studies/backtest_harness.py FEATS is out of step with the shipped "
         "artifact. Update FEATS and build_production_prediction together."
@@ -140,11 +144,13 @@ def test_pipeline_coefficient_vector_has_the_intercept_first():
     """The alignment trap: `ridge_coef` carries the intercept, but
     `ridge_features` omits it. Read them zipped and the wind coefficient
     is applied to solar."""
-    art = json.loads(
-        (SPP / "data" / "spike_model_default.json").read_text(encoding="utf-8"))
-    assert len(art["ridge_coef"]) == len(art["ridge_features"]) + 1
-    feats = ["intercept"] + list(art["ridge_features"])
-    wind = art["ridge_coef"][feats.index("Y_sigmoid_wind_rho")]
-    solar = art["ridge_coef"][feats.index("Y_solar_effective")]
-    assert wind < -1.0, f"wind coefficient {wind} is not a wind-scale value"
-    assert -1.0 < solar <= 0.0, f"solar coefficient {solar} out of range"
+    for d, w_name, s_name, s_lo in (
+            (LEGACY, "Y_sigmoid_wind_rho", "Y_solar_effective", -1.0),
+            (SPP / "data", "Y_wind_gw", "Y_solar_gw", -20.0)):
+        art = json.loads((d / "spike_model_default.json").read_text(encoding="utf-8"))
+        assert len(art["ridge_coef"]) == len(art["ridge_features"]) + 1
+        feats = ["intercept"] + list(art["ridge_features"])
+        wind = art["ridge_coef"][feats.index(w_name)]
+        solar = art["ridge_coef"][feats.index(s_name)]
+        assert wind < -1.0, f"wind coefficient {wind} is not a wind-scale value"
+        assert s_lo < solar <= 0.0, f"solar coefficient {solar} out of range"

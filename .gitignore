@@ -23,6 +23,7 @@ output/_*.txt
 # committable — and a stale one committed by accident silently replaces the
 # shipped model. See docs/BACKLOG.md.
 output/ha_deploy/
+output/v2_20_candidate/
 studies/install_figures/
 
 # DtACI validation price cache (large, regenerable)

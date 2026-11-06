@@ -205,18 +205,47 @@ def fit_components(
 # ── Runtime: compute the residual Y_X = X − seasonal ────────────────
 
 
+#: Day types of the per-day-type intraday profile (``P_hour_dt``), on the
+#: local calendar: 0 workday, 1 Saturday, 2 Sunday or public holiday.
+DAY_TYPES: tuple[str, ...] = ("workday", "saturday", "sunday_holiday")
+
+
+def day_type_index(local_weekday: np.ndarray,
+                   is_holiday: np.ndarray | None = None) -> np.ndarray:
+    """0 workday, 1 Saturday, 2 Sunday or public holiday (local calendar)."""
+    wd = np.asarray(local_weekday, dtype=int)
+    hol = (np.zeros(len(wd), dtype=bool) if is_holiday is None
+           else np.asarray(is_holiday, dtype=float) > 0.5)
+    return np.where(hol | (wd == 6), 2, np.where(wd == 5, 1, 0))
+
+
 def compute_seasonal_part(
     timestamps: np.ndarray,
     components: Mapping[str, list[float]],
+    day_type: np.ndarray | None = None,
+    local_hour: np.ndarray | None = None,
 ) -> np.ndarray:
     """Reconstruct the seasonal sum at the given timestamps.
 
     Components that are absent from the dict are treated as zero (i.e.
     not subtracted) — this is how per-input decomposition depths are
     honoured at runtime without needing a separate spec.
+
+    ``P_hour_dt`` (v2.20.0) is an intraday profile per day type (3 × 24,
+    see :data:`DAY_TYPES`) on the LOCAL hour. It replaces the single UTC
+    ``P_hour``, which gave weekends the workday shape. It needs
+    ``day_type`` (from :func:`day_type_index`) and ``local_hour``; without
+    them it raises, because silently dropping it would mis-level every hour.
     """
     timestamps = np.asarray(timestamps)
     out = np.zeros(len(timestamps), dtype=float)
+    if "P_hour_dt" in components:
+        if day_type is None or local_hour is None:
+            raise ValueError("P_hour_dt needs day_type and local_hour")
+        prof = np.asarray(components["P_hour_dt"], dtype=float)
+        if prof.shape != (3, 24):
+            raise ValueError(f"P_hour_dt must be 3 x 24, got {prof.shape}")
+        out += prof[np.asarray(day_type, dtype=int), np.asarray(local_hour, dtype=int)]
     if "P_hour" in components:
         p = np.asarray(components["P_hour"], dtype=float)
         if p.size != 24:

@@ -154,7 +154,31 @@ _NEIGHBOUR_ZONES: tuple[str, ...] = ("se1", "se3", "ee")
 NON_POSITIVE_FEATURES: tuple[str, ...] = (
     "Y_solar_effective",
     "Y_sigmoid_wind_rho",
+    # v2.20.0 capacity-aware forms (GW of potential generation)
+    "Y_wind_gw",
+    "Y_solar_gw",
 )
+
+# -- v2.20.0 model blocks (all optional, gated on the artifact) ------
+#
+# * `capacity_reference`: installed wind / solar MW at train end. The GW
+#   features scale the weather proxies by installed capacity; a missing or
+#   non-positive live value falls back to this, never to 0.
+# * `nuclear`: service-break modulation, gated by the price level:
+#       + deficit_gw * (coef.one + coef.gate * sigmoid((P_base - mid) / width))
+#   P_base is the forecast before this term. A deficit binds only when the
+#   market is tight; a flat EUR/MWh per GW raised the cheap hours too. The
+#   deficit is a SUSTAINED one (the 24 h max of output below the fleet's
+#   recent capability), so price-driven curtailment does not count.
+# * `intraday_blend`: the intraday shape per day type, blended across price
+#   anchors by the day's own forecast level, replacing the L1 day-type
+#   shape, so expensive days get the deeper profile they have.
+# Producer and evidence: studies/build_weather_free_model.py and
+# studies/results/exp_weather_free_l1.md.
+NUCLEAR_REFERENCE_FILE = "nuclear_reference.json"
+NUCLEAR_REFERENCE_DAYS = 180
+NUCLEAR_REFERENCE_MIN_DAYS = 30
+STC_IRRADIANCE_W_M2 = 1000.0
 
 
 # ── Physics features (vectorised) ──────────────────────────────────
@@ -246,6 +270,19 @@ class Pipeline:
         stats = self._spike_artifact.get("stats", {})
         self._eta_mu    = float(stats.get("eta_train_mean", 0.0))
         self._eta_sigma = float(stats.get("eta_train_sigma", 25.0))
+
+        # v2.20.0 optional blocks. Absent on older artifacts, which then
+        # run exactly the previous code path.
+        ref = self._spike_artifact.get("capacity_reference") or {}
+        self._capacity_ref = {"wind_mw": float(ref.get("wind_mw") or 0.0),
+                              "solar_mw": float(ref.get("solar_mw") or 0.0)}
+        if ({"Y_wind_gw", "Y_solar_gw"} & set(self._features)
+                and min(self._capacity_ref.values()) <= 0.0):
+            _LOGGER.error("pipeline: artifact uses capacity-aware features but "
+                          "carries no usable capacity_reference (%s)",
+                          self._capacity_ref)
+        self._nuclear = self._spike_artifact.get("nuclear") or None
+        self._blend = self._spike_artifact.get("intraday_blend") or None
 
         # Persisted calibrator state is only meaningful for the model it
         # was learned against; drop it when the model has changed.
@@ -357,6 +394,13 @@ class Pipeline:
             "coef": [round(float(c), 10) for c in self._ridge_coef],
             "ar1_phi": round(float(self._spike_artifact.get("ar1_phi", 0.0)), 10),
             "seasonal": self._seasonal_artifact.get("components"),
+            # v2.20.0 blocks. Only present for artifacts that carry them,
+            # so the fingerprint of an older artifact does not change.
+            **({k: self._spike_artifact.get(k) for k in
+                ("nuclear", "intraday_blend", "capacity_reference")}
+               if any(k in self._spike_artifact for k in
+                      ("nuclear", "intraday_blend", "capacity_reference"))
+               else {}),
         }, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -438,11 +482,74 @@ class Pipeline:
 
     # ── L1 seasonal lookup ────────────────────────────────────────
 
-    def _seasonal_fi(self, timestamps: np.ndarray) -> np.ndarray:
+    def _seasonal_fi(self, timestamps: np.ndarray,
+                     is_holiday: np.ndarray | None = None) -> np.ndarray:
         comp = (self._seasonal_artifact.get("components") or {}).get("fi")
         if not comp:
             return np.zeros(len(timestamps), dtype=float)
+        if "P_hour_dt" in comp:
+            wd, hour, _ = self._local_calendar(timestamps)
+            hol = self._holiday_array(is_holiday, len(timestamps))
+            return _sd.compute_seasonal_part(
+                timestamps, comp, day_type=_sd.day_type_index(wd, hol),
+                local_hour=hour)
         return _sd.compute_seasonal_part(timestamps, comp)
+
+    @staticmethod
+    def _holiday_array(is_holiday, n: int) -> np.ndarray:
+        hol = (np.zeros(n, dtype=float) if is_holiday is None
+               else np.clip(np.asarray(is_holiday, dtype=float), 0.0, 1.0))
+        return hol if hol.shape == (n,) else np.zeros(n, dtype=float)
+
+    def _capacity(self, live, key: str, n: int) -> np.ndarray:
+        """Installed capacity in MW per hour. A missing or non-positive live
+        value falls back to the train-time reference, never to zero."""
+        ref = self._capacity_ref[key]
+        if live is None:
+            return np.full(n, ref)
+        v = np.broadcast_to(np.asarray(live, dtype=float), (n,)).astype(float)
+        return np.where(np.isfinite(v) & (v > 0.0), v, ref)
+
+    # -- v2.20.0: nuclear service-break deficit ----------------------
+
+    def nuclear_deficit_gw(self, max24_mw: float | None,
+                           now: datetime | None = None) -> float | None:
+        """Sustained nuclear deficit in GW from the fleet's trailing-24 h
+        maximum hourly output.
+
+        The reference capability is the largest per-day value seen over the
+        last NUCLEAR_REFERENCE_DAYS, persisted in the storage dir. Until
+        NUCLEAR_REFERENCE_MIN_DAYS of history exist, the artifact's
+        train-time `reference_mw` is used. Returns None when no usable live
+        value exists, so the caller passes no deficit (full availability).
+        """
+        if (max24_mw is None or not np.isfinite(max24_mw)
+                or max24_mw <= 0.0 or self._nuclear is None):
+            return None
+        now = now or datetime.now(timezone.utc)
+        path = self._storage_dir / NUCLEAR_REFERENCE_FILE
+        hist: dict[str, float] = {}
+        try:
+            if path.exists():
+                hist = {k: float(v) for k, v in
+                        json.loads(path.read_text(encoding="utf-8")).items()}
+        except Exception:
+            hist = {}
+        day = now.date().isoformat()
+        hist[day] = max(hist.get(day, 0.0), float(max24_mw))
+        cutoff = now.date().toordinal() - NUCLEAR_REFERENCE_DAYS
+        hist = {k: v for k, v in hist.items()
+                if datetime.fromisoformat(k).toordinal() > cutoff}
+        try:
+            path.write_text(json.dumps(hist), encoding="utf-8")
+        except Exception as e:
+            _LOGGER.debug("pipeline: nuclear reference not saved (%s)", e)
+        art_ref = float(self._nuclear.get("reference_mw") or 0.0)
+        ref = (max(hist.values()) if len(hist) >= NUCLEAR_REFERENCE_MIN_DAYS
+               else art_ref)
+        if ref <= 0.0:
+            return None
+        return max(0.0, ref - float(max24_mw)) / 1000.0
 
     def _deseasonalize_input(self, name: str,
                               values: np.ndarray,
@@ -478,6 +585,8 @@ class Pipeline:
         neighbour_prices_lag168: Mapping[str, np.ndarray] | None = None,
         netload_lag168: np.ndarray | None = None,
         is_holiday: np.ndarray | None = None,
+        wind_capacity_mw: np.ndarray | float | None = None,
+        solar_capacity_mw: np.ndarray | float | None = None,
     ) -> np.ndarray:
         """Build the L2 Ridge design matrix in the order declared by
         the artifact's `ridge_features` field (see `__init__`).
@@ -516,6 +625,15 @@ class Pipeline:
         Y_wind_rho  = self._deseasonalize_physics("sigmoid_wind_rho", wind_rho, timestamps)
         Y_solar_eff = self._deseasonalize_physics("solar_effective", solar_eff, timestamps)
         Y_temp      = self._deseasonalize_input("temp", temp, timestamps)
+        # v2.20.0 capacity-aware forms: GW of potential generation
+        Y_wind_gw = Y_solar_gw = None
+        if {"Y_wind_gw", "Y_solar_gw"} & set(self._features):
+            wcap = self._capacity(wind_capacity_mw, "wind_mw", n) / 1000.0
+            scap = self._capacity(solar_capacity_mw, "solar_mw", n) / 1000.0
+            Y_wind_gw = self._deseasonalize_physics(
+                "wind_gw", wind_rho * wcap, timestamps)
+            Y_solar_gw = self._deseasonalize_physics(
+                "solar_gw", solar_eff / STC_IRRADIANCE_W_M2 * scap, timestamps)
 
         # Cross-border zones — deseasonalised raw prices using the
         # shipped L1 components; zeros if not supplied. NaN entries
@@ -571,6 +689,9 @@ class Pipeline:
             "Y_netload_lag168":   Y_netload,
             "is_holiday":         hol,
         }
+        if Y_wind_gw is not None:
+            named["Y_wind_gw"] = Y_wind_gw
+            named["Y_solar_gw"] = Y_solar_gw
 
         cols = []
         for f in self._features:
@@ -583,6 +704,24 @@ class Pipeline:
                 _LOGGER.warning("pipeline:unknown feature in artifact: %s", f)
                 cols.append(np.zeros(n, dtype=float))
         return np.column_stack(cols)
+
+    @staticmethod
+    def _local_calendar(timestamps: np.ndarray
+                        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(weekday, hour, date ordinal) on the LOCAL calendar."""
+        secs = timestamps.astype("datetime64[s]").astype("int64")
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(LOCAL_TZ)
+            loc = [datetime.fromtimestamp(int(t), tz=timezone.utc).astimezone(tz)
+                   for t in secs]
+            return (np.array([d.weekday() for d in loc], dtype=np.int64),
+                    np.array([d.hour for d in loc], dtype=np.int64),
+                    np.array([d.toordinal() for d in loc], dtype=np.int64))
+        except Exception:   # pragma: no cover - zoneinfo/tzdata missing
+            local = secs + 2 * 3600
+            days = local // 86400
+            return (days + 3) % 7, (local // 3600) % 24, days
 
     @staticmethod
     def _is_workday(timestamps: np.ndarray) -> np.ndarray:
@@ -688,6 +827,9 @@ class Pipeline:
         netload_lag168: np.ndarray | None = None,
         is_holiday: np.ndarray | None = None,
         enable_fan_chart: bool = True,
+        wind_capacity_mw: np.ndarray | float | None = None,
+        solar_capacity_mw: np.ndarray | float | None = None,
+        nuclear_deficit_gw: np.ndarray | float | None = None,
     ) -> dict[str, np.ndarray]:
         """Compute the hourly forecast.
 
@@ -711,6 +853,12 @@ class Pipeline:
             is_holiday: optional 0/1 array marking public holidays for
                 each forecast hour; also suppresses ``is_workday``.
             enable_fan_chart: if True, also compute P5/P25/P50/P75/P95.
+            wind_capacity_mw / solar_capacity_mw: installed capacity (MW),
+                used only by capacity-aware artifacts. Missing values fall
+                back to the artifact's `capacity_reference`.
+            nuclear_deficit_gw: sustained nuclear deficit (GW), e.g. from
+                `nuclear_deficit_gw()`. Used only by artifacts with a
+                `nuclear` block; None means full availability.
 
         Returns:
             Dict with keys:
@@ -724,7 +872,7 @@ class Pipeline:
                     "bias_eur_mwh": 0.0}
 
         # L1
-        seasonal = self._seasonal_fi(timestamps)
+        seasonal = self._seasonal_fi(timestamps, is_holiday)
 
         # Y_fi_lag168 = caller provides (typically from observed
         # FI residuals 7 days ago). If not, fall back to zeros.
@@ -741,17 +889,28 @@ class Pipeline:
             timestamps, wind, solar, temp, lag168,
             neighbour_prices_lag168=neighbour_prices_lag168,
             netload_lag168=netload_lag168,
-            is_holiday=is_holiday)
+            is_holiday=is_holiday,
+            wind_capacity_mw=wind_capacity_mw,
+            solar_capacity_mw=solar_capacity_mw)
         ridge = X @ self._ridge_coef
 
         # L3 AR(1) propagation
         ar_corr = self._ar_contribution(n)
 
-        # Mean before floor / bias
-        mean = seasonal + ridge + ar_corr
-
-        # softplus floor
-        mean = _pf.apply_floor(mean, floor=_pf.DEFAULT_FLOOR_EUR_MWH)
+        floor = _pf.DEFAULT_FLOOR_EUR_MWH
+        if self._nuclear is None and self._blend is None:
+            # Pre-v2.20 artifacts: exactly the previous arithmetic.
+            mean = _pf.apply_floor(seasonal + ridge + ar_corr, floor=floor)
+        else:
+            mean = seasonal + ridge
+            if self._nuclear is not None and nuclear_deficit_gw is not None:
+                mean = mean + self._nuclear_term(mean, nuclear_deficit_gw, n)
+            mean = _pf.apply_floor(mean, floor=floor)
+            if self._blend is not None:
+                mean = _pf.apply_floor(
+                    mean + self._blend_adjustment(mean, timestamps, is_holiday),
+                    floor=floor)
+            mean = _pf.apply_floor(mean + ar_corr, floor=floor)
 
         # Per-hour-of-day bias correction (slow-moving EMAs, one per UTC
         # hour — see PerHourBiasCorrector). Bins still warming pass the
@@ -779,6 +938,40 @@ class Pipeline:
                 out[f"{k}_eur_mwh"] = v
 
         return out
+
+    def _nuclear_term(self, base: np.ndarray, deficit, n: int) -> np.ndarray:
+        nb = self._nuclear
+        d = np.broadcast_to(np.asarray(deficit, dtype=float), (n,))
+        d = np.where(np.isfinite(d), np.maximum(d, 0.0), 0.0)
+        p = _pf.apply_floor(base, floor=_pf.DEFAULT_FLOOR_EUR_MWH)
+        g = 1.0 / (1.0 + np.exp(-(p - float(nb["gate_mid"])) / float(nb["gate_width"])))
+        coef = nb.get("coef") or {}
+        return d * (float(coef.get("one", 0.0)) + float(coef.get("gate", 0.0)) * g)
+
+    def _blend_adjustment(self, mean: np.ndarray, timestamps: np.ndarray,
+                          is_holiday) -> np.ndarray:
+        """Swap the L1 day-type shape for the level-blended one.
+
+        The day's level is the mean of (forecast - L1 shape) over the
+        forecast hours of that local day, so partial days at the edges of
+        the horizon are handled."""
+        comp = (self._seasonal_artifact.get("components") or {}).get("fi") or {}
+        if "P_hour_dt" not in comp:
+            return np.zeros(len(mean))
+        wd, hour, day = self._local_calendar(timestamps)
+        dt = _sd.day_type_index(wd, self._holiday_array(is_holiday, len(mean)))
+        l1 = np.asarray(comp["P_hour_dt"], dtype=float)
+        l1 = l1 - l1.mean(axis=1, keepdims=True)
+        s = l1[dt, hour]
+        _, codes = np.unique(day, return_inverse=True)
+        lvl = (np.bincount(codes, weights=mean - s) / np.bincount(codes))[codes]
+        a = np.asarray(self._blend["anchors"], dtype=float)
+        prof = np.asarray(self._blend["profiles"], dtype=float)     # K x 3 x 24
+        x = np.clip(lvl, a[0], a[-1])
+        j = np.clip(np.searchsorted(a, x, side="right") - 1, 0, len(a) - 2)
+        t = (x - a[j]) / (a[j + 1] - a[j])
+        shape = (1 - t) * prof[j, dt, hour] + t * prof[j + 1, dt, hour]
+        return shape - s
 
     def compute_duration_curves(
         self, hourly_prediction: np.ndarray, timestamps: np.ndarray,

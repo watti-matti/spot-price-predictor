@@ -21,6 +21,8 @@ from .const import (
     FINGRID_CONSUMPTION_FORECAST,
     FINGRID_WIND_FORECAST,
     FINGRID_SOLAR_FORECAST,
+    FINGRID_SOLAR_CAPACITY,
+    FINGRID_WIND_CAPACITY,
     FINGRID_MAX_VALUES,
     FINNISH_NUCLEAR_CAPACITY_MW,
     FINLAND_LOCATIONS,
@@ -315,8 +317,70 @@ class SpotPriceApiClient:
             _LOGGER.warning("Fingrid nuclear fetch failed: %s", err)
             result["nuclear_mw"] = 0.0
 
-        _LOGGER.info("Fingrid nuclear_mw: %.3f", result.get("nuclear_mw", 0.0))
+        # v2.20.0: the fleet's trailing-24 h maximum hourly output, for the
+        # SUSTAINED service-break deficit. A max over the day ignores dips
+        # that recover within it (price-driven curtailment), which an
+        # instantaneous value would mistake for an outage.
+        try:
+            url = f"{API_FINGRID}/{FINGRID_NUCLEAR}/data"
+            params = {"startTime": (now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "endTime": end, "format": "json", "pageSize": 2000,
+                      "sortOrder": "asc"}
+            async with self._session.get(url, headers=headers, params=params) as resp:
+                resp.raise_for_status()
+                entries = (await resp.json()).get("data", [])
+            max24 = self._max_hourly_mean(entries, now)
+            if max24 is not None:
+                result["nuclear_max24_mw"] = max24
+        except Exception as err:
+            _LOGGER.warning("Fingrid 24 h nuclear fetch failed: %s", err)
+
+        # v2.20.0: installed wind / solar capacity. A failed fetch leaves
+        # the key ABSENT: the pipeline then falls back to the model's
+        # train-time capacity, while 0.0 would read as "nothing installed".
+        for key, dataset in (("wind_capacity_mw", FINGRID_WIND_CAPACITY),
+                             ("solar_capacity_mw", FINGRID_SOLAR_CAPACITY)):
+            try:
+                url = f"{API_FINGRID}/{dataset}/data"
+                params = {"startTime": (now - timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          "endTime": end, "format": "json", "pageSize": 1,
+                          "sortOrder": "desc"}
+                async with self._session.get(url, headers=headers, params=params) as resp:
+                    resp.raise_for_status()
+                    entries = (await resp.json()).get("data", [])
+                if entries:
+                    val = float(entries[0].get("value") or 0.0)
+                    if val > 0.0:
+                        result[key] = val
+            except Exception as err:
+                _LOGGER.warning("Fingrid %s fetch failed: %s", key, err)
+
+        _LOGGER.info("Fingrid nuclear_mw: %.3f  max24: %s  wind_cap: %s  solar_cap: %s",
+                     result.get("nuclear_mw", 0.0), result.get("nuclear_max24_mw"),
+                     result.get("wind_capacity_mw"), result.get("solar_capacity_mw"))
         return result
+
+    @staticmethod
+    def _max_hourly_mean(entries: list[dict[str, Any]], now: datetime) -> float | None:
+        """Max of the hourly means over the 24 h before `now` (MW).
+
+        Needs at least 12 distinct hours, so a short or broken response
+        does not pass for a full day."""
+        buckets: dict[str, list[float]] = {}
+        lo = now - timedelta(hours=24)
+        for e in entries:
+            try:
+                t = datetime.fromisoformat(str(e.get("startTime")).replace("Z", "+00:00"))
+                v = float(e.get("value"))
+            except (TypeError, ValueError):
+                continue
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            if lo <= t <= now:
+                buckets.setdefault(t.strftime("%Y-%m-%dT%H"), []).append(v)
+        if len(buckets) < 12:
+            return None
+        return max(sum(v) / len(v) for v in buckets.values())
 
     async def fetch_fingrid_forecasts(
         self, hours_ahead: int = FORECAST_HOURS,

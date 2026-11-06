@@ -81,6 +81,18 @@ flowchart TB
   PT --> L4 --> FAN
 ```
 
+### v2.20.0 — muutokset malliin
+
+Versiosta 2.20.0 lähtien mallissa on viisi lisäystä. Ne luetaan artefaktien valinnaisista lohkoista, joten vanha artefakti laskee täsmälleen kuten ennen.
+
+- **Säästä riippumaton kausikomponentti.** FI-hinnan kausikäyrä sovitetaan hintaan, josta on vähennetty tuuli-, aurinko- ja lämpötilapoikkeamien sekä ydinvoiman vaikutus. Näin viikkokäyrä ei enää opi yksittäisten vuosien säätä.
+- **Päivätyypin tuntiprofiili (`P_hour_dt`).** Arkipäivälle, lauantaille sekä sunnuntaille ja pyhäpäiville on kullekin oma 24 tunnin profiili paikallisen kellon mukaan. Viikonloppuennusteessa ei enää näy arkiaamun hintapiikkiä. Vuosikäyrä on tasoitettu 9 viikon yli.
+- **Asennettu kapasiteetti.** Tuulen ja aurinkosähkön termit ovat gigawatteina asennetun kapasiteetin mukaan (Fingrid 268 / 267). Jos arvo puuttuu, käytetään opetushetken kapasiteettia.
+- **Ydinvoiman huoltokatkot.** Vaje on laivaston 24 tunnin maksimituotannon (Fingrid 188) ero 180 päivän suurimpaan arvoon. Se nostaa ennustetta vain kireällä markkinalla: kerroin skaalautuu sigmoidilla ennustetun hintatason mukaan.
+- **Hintatason mukainen päivämuoto.** Päivätyypeille on omat muodot tasoilla 10 / 45 / 100 EUR/MWh, ja ne interpoloidaan päivän oman ennustetason mukaan.
+
+Tuottaja: `studies/build_weather_free_model.py`. Näyttö: `studies/results/exp_weather_free_l1.md`.
+
 ### L1 — Kausivaihtelun hajotelma
 
 `Pipeline._seasonal_fi` ja `_deseasonalize_input` lukevat additiiviset tunti + päivä + viikko -komponentit ja vähentävät ne FI-hinnasta ja lämpötilasta, jolloin syntyvät kausitasoitetut residuaalit. Tuulelle ja auringolle käytetään spike-artefaktin `physics_seasonal`-lohkon omia komponentteja, jotta koulutus ja päättely tekevät saman muunnoksen. Vanhemmat artefaktit, joista lohko puuttuu, palautuvat paikalliseen keskiarvokeskitykseen.

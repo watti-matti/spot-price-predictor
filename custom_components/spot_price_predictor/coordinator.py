@@ -1772,7 +1772,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 try:
                     pipeline_diagnostics, dk_by_date = self._apply_pipeline_pre_dk(
                         forecast, neighbor=neighbor, spot_prices=spot_prices,
-                        netload_hourly=netload_hourly)
+                        netload_hourly=netload_hourly, grid_data=nuclear_data)
                 except Exception as e:
                     _LOGGER.warning("Prediction pipeline overwrite failed: %s", e)
                     pipeline_diagnostics = {"error": str(e)}
@@ -1954,6 +1954,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         neighbor: dict[str, list[dict[str, Any]]] | None = None,
         spot_prices: list[dict[str, Any]] | None = None,
         netload_hourly: dict[str, list[dict[str, Any]]] | None = None,
+        grid_data: dict[str, float] | None = None,
     ) -> tuple[dict[str, Any], dict[str, dict]]:
         """Run the L1+L2+L3+L4+floor prediction pipeline plus fan-chart
         sampling and write the result into every row of ``forecast``.
@@ -2023,6 +2024,18 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             for f in forecast
         ], dtype=float)
 
+        # v2.20.0 inputs (used only by artifacts that declare them).
+        # Installed capacity: absent on a failed fetch, and the pipeline
+        # then falls back to the model's train-time capacity. Nuclear: the
+        # sustained deficit from the fleet's trailing-24 h maximum output;
+        # None (no Fingrid key, failed fetch) means full availability.
+        grid_data = grid_data or {}
+        nuclear_deficit = None
+        try:
+            nuclear_deficit = self._pipeline.nuclear_deficit_gw(
+                grid_data.get("nuclear_max24_mw"))
+        except Exception as e:
+            _LOGGER.debug("nuclear deficit unavailable (%s)", e)
         out = self._pipeline.compute_forecast(
             timestamps=timestamps,
             wind=wind, solar=solar, temp=temp,
@@ -2031,6 +2044,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             netload_lag168=netload_lag168,
             is_holiday=is_holiday,
             enable_fan_chart=True,
+            wind_capacity_mw=grid_data.get("wind_capacity_mw"),
+            solar_capacity_mw=grid_data.get("solar_capacity_mw"),
+            nuclear_deficit_gw=nuclear_deficit,
         )
         pipeline_mean = out["mean_eur_mwh"]
 
@@ -2148,6 +2164,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             "pipeline_ar1_phi": self._pipeline._ar1_phi,
             "pipeline_n_features": int(self._pipeline._ridge_coef.size),
             "pipeline_floor_eur_mwh": -5.0,
+            "pipeline_model_version": self._pipeline._spike_artifact.get("version"),
+            "pipeline_nuclear_deficit_gw": nuclear_deficit,
+            "pipeline_wind_capacity_mw": grid_data.get("wind_capacity_mw"),
+            "pipeline_solar_capacity_mw": grid_data.get("solar_capacity_mw"),
         }
         return diagnostics, dk_by_date
 

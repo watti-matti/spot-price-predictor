@@ -2,11 +2,13 @@
 
 Single entry point that refits every artifact the prediction pipeline depends on:
 
-  L1 seasonal      → data/seasonal_components_default.json
-  L2+L3+L4 spike   → data/spike_model_default.json
+  L1 seasonal      → data/seasonal_components_default.json  } one model, refitted
+  L2+L3+L4 spike   → data/spike_model_default.json          } together (v2.20.0)
   L4 solar sub-model → data/solar_submodel_default.json   (optional)
 
-Each layer's refit reads cached parquets under `output/`. The solar
+The seasonal + spike model is trained by
+`studies/build_weather_free_model.py` from the parquets in `data_store/`,
+from TRAIN_FROM onward, and validated before it is installed. The solar
 sub-model additionally needs a Fingrid API key to refresh the ENTSO-E-
 equivalent dataset 248 (Finnish solar generation forecast). If no key
 is available the solar refit is skipped and the existing artifact is
@@ -84,71 +86,79 @@ def _ensure_repo_imports(repo_root: Path) -> None:
 # ── Layer refitters ────────────────────────────────────────────────
 
 
-def retrain_seasonal(repo_root: Path, data_dir: Path) -> dict:
-    """Refit L1 seasonal components from the latest cached parquets.
+#: Training window of the v2.20.0 model. Starts after the 2021-2022 energy
+#: crisis: including it was measured worse in every evaluation year and
+#: worse than the previous model (studies/results/exp_weather_free_l1.md).
+TRAIN_FROM = "2023-01-01"
 
-    Returns metadata: train window, per-input variance reduction,
-    output artifact path.
+
+def _validate_model(seasonal: dict, spike: dict) -> None:
+    """Refuse to install a model the runtime cannot serve correctly."""
+    fi = (seasonal.get("components") or {}).get("fi") or {}
+    if "P_hour_dt" not in fi or len(fi.get("P_week") or []) != 53:
+        raise ValueError("seasonal artifact lacks the v2.20 FI components")
+    feats = spike.get("ridge_features") or []
+    coef = spike.get("ridge_coef") or []
+    if len(coef) != len(feats) + 1:
+        raise ValueError(f"ridge_coef has {len(coef)} entries for {len(feats)} features")
+    if not all(isinstance(c, (int, float)) and c == c for c in coef):
+        raise ValueError("non-finite ridge coefficient")
+    for name in ("Y_wind_gw", "Y_solar_gw"):
+        if name not in feats:
+            raise ValueError(f"{name} missing from the trained feature set")
+        if coef[feats.index(name) + 1] > 0.0:
+            raise ValueError(f"{name} coefficient is positive")
+    cap = spike.get("capacity_reference") or {}
+    if min(float(cap.get("wind_mw") or 0), float(cap.get("solar_mw") or 0)) <= 0:
+        raise ValueError("capacity_reference missing")
+    for block in ("nuclear", "intraday_blend"):
+        if not spike.get(block):
+            raise ValueError(f"{block} block missing")
+
+
+def retrain_model(repo_root: Path, data_dir: Path,
+                  data_store: Path | None = None) -> dict:
+    """Refit the whole v2.20.0 model (L1 seasonal + L2/L3/L4 spike) in one
+    pass and install BOTH artifacts, validated, each written atomically.
+
+    The two artifacts are one model: the FI seasonal part is backfitted
+    jointly with the L2 weather and nuclear terms, so refitting one
+    without the other would pair components that were never fitted
+    together. Producer: studies/build_weather_free_model.py.
     """
     _ensure_repo_imports(repo_root)
-    import build_seasonal_components as bsc
+    import build_weather_free_model as bwf
 
-    _LOGGER.info("retrain L1 seasonal: refitting from cached parquets")
-    # The build script's main() writes the artifact to the data dir
-    # using its own constants — we run it directly here.
-    old_cwd = os.getcwd()
-    os.chdir(repo_root)
-    try:
-        bsc.main()
-    finally:
-        os.chdir(old_cwd)
-
-    artifact = data_dir / "seasonal_components_default.json"
-    if not artifact.exists():
-        raise FileNotFoundError(f"seasonal artifact missing after refit: {artifact}")
-    meta = json.loads(artifact.read_text(encoding="utf-8"))
+    store = Path(data_store) if data_store else repo_root / "data_store"
+    _LOGGER.info("retrain: fitting the v2.20.0 model from %s (from %s)", store, TRAIN_FROM)
+    seasonal, spike, meta = bwf.build(store, TRAIN_FROM, None, log=_LOGGER.info)
+    _validate_model(seasonal, spike)
+    _atomic_write_json(data_dir / "seasonal_components_default.json", seasonal)
+    _atomic_write_json(data_dir / "spike_model_default.json", spike)
     return {
-        "layer": "seasonal",
-        "artifact": str(artifact),
-        "version": meta.get("version", "?"),
+        "layer": "model",
+        "artifacts": [str(data_dir / "seasonal_components_default.json"),
+                      str(data_dir / "spike_model_default.json")],
+        "version": spike.get("version"),
         "train_window": meta.get("train_window"),
-        "stats": meta.get("stats", {}),
-        "inputs_fit": list((meta.get("components") or {}).keys()),
+        "ar1_phi": meta.get("ar1_phi"),
+        "in_sample_mae": meta.get("in_sample_mae"),
+        "ridge_feature_count": len(spike.get("ridge_features", [])),
     }
+
+
+def retrain_seasonal(repo_root: Path, data_dir: Path) -> dict:
+    """Kept for callers of the old API: L1 cannot be refitted alone any
+    more, so this refits and installs the whole model."""
+    return {**retrain_model(repo_root, data_dir), "layer": "seasonal"}
 
 
 def retrain_spike_model(repo_root: Path, data_dir: Path) -> dict:
-    """Refit L2 Ridge + L3 AR(1) + L4 GPD POT in one pass.
+    """Kept for callers of the old API: refits and installs the whole model.
 
-    Writes data/spike_model_default.json. Returns the L4 GPD POT
-    diagnostics + CVaR back-test summary.
-    """
-    _ensure_repo_imports(repo_root)
-    import v2513_layer4_spike_model as l4
-
-    _LOGGER.info("retrain L2+L3+L4: refitting Ridge + AR(1) + GPD POT")
-    old_cwd = os.getcwd()
-    os.chdir(repo_root)
-    try:
-        l4.main()
-    finally:
-        os.chdir(old_cwd)
-
-    artifact = data_dir / "spike_model_default.json"
-    if not artifact.exists():
-        raise FileNotFoundError(f"spike artifact missing after refit: {artifact}")
-    meta = json.loads(artifact.read_text(encoding="utf-8"))
-    return {
-        "layer": "spike",
-        "artifact": str(artifact),
-        "version": meta.get("version", "?"),
-        "ar1_phi": meta.get("ar1_phi"),
-        "ridge_feature_count": len(meta.get("ridge_features", [])),
-        "gpd_right_shape": (meta.get("gpd_right") or {}).get("shape"),
-        "gpd_left_shape":  (meta.get("gpd_left")  or {}).get("shape"),
-        "train_window": meta.get("train_window"),
-        "cvar_backtest": meta.get("cvar_backtest", []),
-    }
+    It used to run the v2.5.13 trainer, which wrote a five-feature artifact
+    (no neighbour prices, no holiday flag) over the shipped model."""
+    return {**retrain_model(repo_root, data_dir), "layer": "spike"}
 
 
 def retrain_solar_submodel(
@@ -232,12 +242,13 @@ def retrain_all(
     started = datetime.now(timezone.utc).isoformat()
     results: dict[str, Any] = {}
 
+    model_result: dict | None = None      # seasonal + spike are one model
     for layer in layers:
         try:
-            if layer == "seasonal":
-                results[layer] = retrain_seasonal(repo_root, data_dir)
-            elif layer == "spike":
-                results[layer] = retrain_spike_model(repo_root, data_dir)
+            if layer in ("seasonal", "spike"):
+                if model_result is None:
+                    model_result = retrain_model(repo_root, data_dir)
+                results[layer] = {**model_result, "layer": layer}
             elif layer == "solar":
                 results[layer] = retrain_solar_submodel(
                     repo_root, data_dir, fingrid_api_key)

@@ -137,6 +137,11 @@ def build_production_prediction(df: pd.DataFrame) -> np.ndarray:
     ts = pd.DatetimeIndex(idx, tz="UTC").values
     n = len(df)
     spike = json.loads((DATA_DIR / "spike_model_default.json").read_text())
+    if any(k in spike for k in ("nuclear", "intraday_blend", "capacity_reference")):
+        raise RuntimeError(
+            "backtest_harness re-implements the v2.17-style pipeline only. Score "
+            "v2.20+ artifacts through the real Pipeline: "
+            "python studies/score_production_model.py --rows ... --candidate LABEL=DIR")
     coef = dict(zip(["intercept"] + list(spike["ridge_features"]),
                     np.asarray(spike["ridge_coef"], dtype=float)))
     phys = spike.get("physics_seasonal") or {}
