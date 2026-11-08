@@ -310,6 +310,10 @@ class Pipeline:
         # Cache of the most-recent observed η so AR(1) has a starting
         # point for forecasting. Updated when we see new actuals.
         self._last_eta: float | None = None
+        # v2.20.2: the hour the AR anchor error belongs to (UTC
+        # datetime64[s]). The AR decay is counted from this hour, and
+        # hours at or before it get no AR term: their prices are known.
+        self._last_eta_ts: np.datetime64 | None = None
 
     @property
     def model_fingerprint(self) -> str:
@@ -755,11 +759,24 @@ class Pipeline:
 
     # ── L3 AR(1) per-horizon decay ─────────────────────────────────
 
-    def _ar_contribution(self, n_steps: int) -> np.ndarray:
+    def _ar_contribution(self, n_steps: int,
+                         timestamps: np.ndarray | None = None) -> np.ndarray:
         """φ^h · ε(t0-1) for h=1..n_steps. If we have no observed η
         yet, returns zeros (cold-start)."""
         if self._last_eta is None or self._ar1_phi == 0:
             return np.zeros(n_steps, dtype=float)
+        if self._last_eta_ts is not None and timestamps is not None:
+            # Anchored (v2.20.2): h counts hours from the anchor hour, the
+            # last hour whose price is known. Earlier versions counted from
+            # the first forecast hour, while the anchor could be an error
+            # from tomorrow 23:00 once tomorrow's prices were published, so
+            # tomorrow's realised error was blended into every hour before
+            # it, the known window included.
+            secs = (np.asarray(timestamps).astype("datetime64[s]")
+                    - self._last_eta_ts).astype("int64")
+            h = secs / 3600.0
+            return np.where(h > 0, self._ar1_phi ** np.maximum(h, 0.0), 0.0
+                            ) * float(self._last_eta)
         h = np.arange(1, n_steps + 1, dtype=float)
         return (self._ar1_phi ** h) * float(self._last_eta)
 
@@ -883,6 +900,7 @@ class Pipeline:
                 lag168 = lag168_arr
         if recent_fi_residuals and "last_eta" in recent_fi_residuals:
             self._last_eta = float(recent_fi_residuals["last_eta"])
+            self._last_eta_ts = None      # caller-supplied anchor has no hour
 
         # L2 Ridge
         X = self._build_features(
@@ -895,11 +913,12 @@ class Pipeline:
         ridge = X @ self._ridge_coef
 
         # L3 AR(1) propagation
-        ar_corr = self._ar_contribution(n)
+        ar_corr = self._ar_contribution(n, timestamps)
 
         floor = _pf.DEFAULT_FLOOR_EUR_MWH
         if self._nuclear is None and self._blend is None:
             # Pre-v2.20 artifacts: exactly the previous arithmetic.
+            model = _pf.apply_floor(seasonal + ridge, floor=floor)
             mean = _pf.apply_floor(seasonal + ridge + ar_corr, floor=floor)
         else:
             mean = seasonal + ridge
@@ -910,6 +929,7 @@ class Pipeline:
                 mean = _pf.apply_floor(
                     mean + self._blend_adjustment(mean, timestamps, is_holiday),
                     floor=floor)
+            model = mean
             mean = _pf.apply_floor(mean + ar_corr, floor=floor)
 
         # Per-hour-of-day bias correction (slow-moving EMAs, one per UTC
@@ -929,6 +949,11 @@ class Pipeline:
             # (forecast, actual) reconciliation so the bias EMAs learn on
             # the raw pipeline output, not on their own corrections.
             "mean_uncorrected_eur_mwh": mean,
+            # The model alone: no L3 AR term, no bias correction. The
+            # coordinator records THIS for the bias corrector, so it learns
+            # the model's per-hour bias rather than AR artefacts (v2.20.2).
+            "mean_model_eur_mwh": model,
+            "ar_eur_mwh": ar_corr,
             "bias_eur_mwh": float(bias),
         }
 
@@ -1037,12 +1062,20 @@ class Pipeline:
                 self._bias.update(float(predicted[i]), float(actual[i]),
                                   int(hours[i]))
             self._fan.update(float(predicted[i]),  float(actual[i]))
-        # Track most-recent η = actual − ridge_pred_at_that_time
-        # Caller passes those if it can; otherwise we approximate with
-        # the last (actual − predicted) which conflates AR contribution
-        # but is fine as a cold-start placeholder.
+        # The AR anchor: the error at the LATEST hour of the batch, after
+        # the per-hour bias correction, so AR carries only the transient
+        # part. With timestamps, the anchor also records its hour, and the
+        # AR decay is counted from it (see _ar_contribution). `predicted`
+        # should be the model-only forecast (`mean_model_eur_mwh`).
         if n > 0:
-            self._last_eta = float(actual[n - 1] - predicted[n - 1])
+            if hours is not None:
+                tsec = np.asarray(timestamps)[:n].astype("datetime64[s]")
+                j = int(np.argmax(tsec))
+                corrected = self._bias.correct(float(predicted[j]), int(hours[j]))
+                self._last_eta = float(actual[j] - corrected)
+                self._last_eta_ts = tsec[j]
+            else:
+                self._last_eta = float(actual[n - 1] - predicted[n - 1])
 
         # Watch realised coverage of the 0.9 band for drift
         diag = self._fan.diagnostics()

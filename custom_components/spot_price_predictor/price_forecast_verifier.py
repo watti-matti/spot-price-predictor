@@ -50,7 +50,10 @@ try:  # package import (HA runtime)
 except ImportError:  # bare import (test / studies path)
     from pv_aware_cvar import price_rel_std_for_lead as _prior_for_lead  # type: ignore[no-redef]
 
-SCHEMA_VERSION = 1
+# 2 (v2.20.2): forecasts are recorded only before a day's prices are
+# published. Version-1 state learned lead 0-1 errors from forecasts made
+# after publication (already pulled toward the answer), so it is discarded.
+SCHEMA_VERSION = 2
 
 # Reconciled (date, lead) samples needed before the learned value is
 # weighted equal to the prior. Shrinkage weight w = n / (n + warmup),

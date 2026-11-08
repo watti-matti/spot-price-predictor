@@ -76,6 +76,7 @@ from .pv_aware_cvar import (
     compute_pv_aware_cvar_for_day,
     price_rel_std_for_lead,
 )
+from . import known_prices as _kp
 from . import price_forecast_verifier as _pfv
 from . import pv_nowcast
 from .pv_estimate import (
@@ -260,6 +261,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # `_compute_actual_duration_curves` so the verifier can reconcile
         # a forecast against the day's cleared price once it is known.
         self._actual_consumer_prices: dict[str, list[float]] = {}
+        # v2.20.2: local dates with published day-ahead prices in the
+        # current horizon. Their forecasts are no longer recorded for the
+        # calibrators (DtACI, per-lead verifier): the answer is known.
+        self._published_local_dates: set[str] = set()
 
         # Build holiday set
         now = datetime.now(timezone.utc)
@@ -1237,9 +1242,12 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             base = Path(self.hass.config.path()) / ".storage" / f"{DOMAIN}_dtaci"
             base.mkdir(parents=True, exist_ok=True)
             self._dtaci_state_dir = base
+            # The key includes the calibration protocol (v2.20.2), so state
+            # learned from post-publication forecasts is discarded once.
             self._dtaci_cold_started_at = discard_bundles_if_model_changed(
                 base,
-                self._pipeline.model_fingerprint if self._pipeline else None,
+                (f"{self._pipeline.model_fingerprint}|{_kp.CALIBRATION_PROTOCOL}"
+                 if self._pipeline else None),
             )
             for zone in DTACI_ZONES:
                 path = base / f"dtaci_dk_{zone}.json"
@@ -1358,6 +1366,12 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             if d.get("source") != "forecast":
                 continue
             date_str = d.get("date")
+            # Issue-time discipline (v2.20.2): keep the forecast as it stood
+            # BEFORE the day's prices were published. Overwriting it after
+            # publication calibrated DtACI on forecasts made with the answer
+            # known (bias and AR already pulled toward it).
+            if date_str in self._published_local_dates:
+                continue
             cheap = d.get("dk_cheap_eur_kwh") or []
             peak = d.get("dk_peak_eur_kwh") or []
             if not (date_str and len(cheap) >= 24 and len(peak) >= 24):
@@ -1432,7 +1446,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         try:
             from .dtaci_integration import attach_dk_intervals
             forecast_only = [d for d in duration_forecast
-                             if d.get("source") == "forecast"]
+                             if d.get("source") == "forecast"
+                             and d.get("date") not in self._published_local_dates]
             attach_dk_intervals(bundle, forecast_only)
         except Exception as err:
             _LOGGER.exception("DtACI[FI]: attach bands failed: %s", err)
@@ -2049,33 +2064,40 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             nuclear_deficit_gw=nuclear_deficit,
         )
         pipeline_mean = out["mean_eur_mwh"]
+        published = _kp.published_by_hour(spot_prices)
 
-        # Record the RAW (pre-correction) forecasts for hours beyond the
-        # known-price horizon; a later cycle reconciles them against the
-        # published price and feeds the per-hour bias corrector.
+        # Record the MODEL-ONLY forecast (no L3 AR term, no bias
+        # correction) for hours beyond the published horizon; a later cycle
+        # reconciles them against the published price and feeds the
+        # per-hour bias corrector. Recording the AR-inclusive mean taught
+        # the corrector AR artefacts whose size depends on the hour of day.
         try:
-            known_until: datetime | None = None
-            for entry in spot_prices or []:
-                ts_str = entry.get("timestamp") or ""
-                try:
-                    kts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                except ValueError:
-                    continue
-                if kts.tzinfo is None:
-                    kts = kts.replace(tzinfo=timezone.utc)
-                if known_until is None or kts > known_until:
-                    known_until = kts
             self._bias_record_forecasts(
-                timestamps, out["mean_uncorrected_eur_mwh"], known_until)
+                timestamps,
+                out.get("mean_model_eur_mwh", out["mean_uncorrected_eur_mwh"]),
+                _kp.known_until(published))
         except Exception as e:
             _LOGGER.debug("bias forecast recording skipped: %s", e)
 
         # Overwrite each forecast row with the pipeline's spot, consumer,
         # and fan-chart percentiles. Group consumer prices by local date
         # so we can build the per-day D(k) arrays in one pass.
+        # v2.20.2: hours whose day-ahead price is PUBLISHED show that price,
+        # marked `price_source: "published"`; only later hours carry the
+        # model forecast. No blend between the two.
         by_date_consumer: dict[str, list[float]] = {}
+        shown = np.array(pipeline_mean, dtype=float)
+        published_dates: set[str] = set()
         for i, f in enumerate(forecast):
-            spot = float(pipeline_mean[i])
+            known = None
+            try:
+                known = published.get(_kp.hour_key(
+                    _iso_to_naive_ts(f["timestamp"]).replace(tzinfo=timezone.utc)))
+            except Exception:
+                known = None
+            spot = float(known) if known is not None else float(pipeline_mean[i])
+            shown[i] = spot
+            f["price_source"] = "published" if known is not None else "forecast"
             f["spot_eur_mwh"] = round(spot, 4)
             consumer = f.get("consumer_eur_kwh")
             try:
@@ -2118,12 +2140,18 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             except Exception:
                 local_date = None
             for q in ("P5", "P25", "P50", "P75", "P95"):
-                f[f"{q}_eur_mwh"] = float(out[f"{q}_eur_mwh"][i])
+                # a published price has no forecast uncertainty
+                f[f"{q}_eur_mwh"] = (spot if known is not None
+                                     else float(out[f"{q}_eur_mwh"][i]))
+            if known is not None and local_date is not None:
+                published_dates.add(local_date)
             if local_date is not None and consumer is not None:
                 by_date_consumer.setdefault(local_date, []).append(float(consumer))
 
-        # Spot 24-level D(k) directly from the pipeline's hourly means.
-        spot_curves = self._pipeline.compute_duration_curves(pipeline_mean, timestamps)
+        self._published_local_dates = published_dates
+        # Spot 24-level D(k) from the shown series: published prices where
+        # known, the model forecast elsewhere.
+        spot_curves = self._pipeline.compute_duration_curves(shown, timestamps)
         dk_by_date: dict[str, dict[str, list[float]]] = {}
         for d in spot_curves:
             if d.get("hours_in_day") != 24:
@@ -2165,6 +2193,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             "pipeline_n_features": int(self._pipeline._ridge_coef.size),
             "pipeline_floor_eur_mwh": -5.0,
             "pipeline_model_version": self._pipeline._spike_artifact.get("version"),
+            "pipeline_published_hours": int(sum(
+                1 for f in forecast if f.get("price_source") == "published")),
             "pipeline_nuclear_deficit_gw": nuclear_deficit,
             "pipeline_wind_capacity_mw": grid_data.get("wind_capacity_mw"),
             "pipeline_solar_capacity_mw": grid_data.get("solar_capacity_mw"),
@@ -2441,6 +2471,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 "date": date_str,
                 "weekday": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][dow],
                 "source": "forecast",
+                # True once the day's day-ahead prices are published: its
+                # D(k) then come from those prices, not from the model.
+                "prices_published": date_str in self._published_local_dates,
                 # Canonical 24-level D(k) arrays (`dk_cheap_eur_mwh`,
                 # `dk_peak_eur_mwh`, `dk_cheap_eur_kwh`,
                 # `dk_peak_eur_kwh`) are injected by the caller from the
@@ -2556,7 +2589,11 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                         # scored once the day clears, and use the learned
                         # per-lead rel_std (falls back to the static
                         # heuristic during warm-up / if unavailable).
-                        if self._price_verifier is not None:
+                        if date_str in self._published_local_dates:
+                            # Published prices: no price uncertainty, and
+                            # nothing to learn (the answer is known).
+                            _price_rel_std = 0.0
+                        elif self._price_verifier is not None:
                             self._price_verifier.record_forecast(
                                 date_str, days_ahead, day_buys)
                             _price_rel_std = (
