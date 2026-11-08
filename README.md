@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.20.0-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.20.1-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.20)
 
+- **v2.20.1** — `Spot Electricity Price` and `Spot Electricity Selling Price` now update as soon as the Nordpool sensor changes. They were written only on the 6-hourly coordinator refresh, so tomorrow's prices (published ~14:00–14:30) and the hourly or 15-minute price changes showed up hours late. No model change.
 - **v2.20.0** — **new forecast model, about 12 % more accurate out-of-sample.** The seasonal baseline no longer carries weather or nuclear outages, weekends and holidays get their own intraday profile (the workday morning peak no longer appears on Saturdays), the daily shape deepens on expensive days, wind and solar scale with installed capacity, and nuclear service breaks raise the forecast when the market is tight. Against v2.19.0 on the months after the new model's training data: MAE 24.61 → 21.63 EUR/MWh, every lead day better, the top-decile price hours 78.8 → 59.2. The bias corrector and fan chart cold-start once (new model fingerprint). A Fingrid API key is recommended: without it, the capacity terms use the model's train-time values and the nuclear term stays off. See [docs/RELEASE_NOTES_v2.20.0.md](docs/RELEASE_NOTES_v2.20.0.md).
 
 - **v2.19.0** — new home: the project continues at [watti-matti/spot-price-predictor](https://github.com/watti-matti/spot-price-predictor); `HA-spot-price-predictor` is no longer maintained. The forecast is unchanged and the integration domain stays `spot_price_predictor`, so settings and entity IDs carry over. **Moving from the old repository:** in HACS, remove `HA-spot-price-predictor`, add `https://github.com/watti-matti/spot-price-predictor` as a custom repository (type *Integration*), download, and restart Home Assistant.
