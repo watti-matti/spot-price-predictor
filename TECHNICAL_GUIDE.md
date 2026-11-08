@@ -126,7 +126,17 @@ Two invariants the runtime enforces:
 
 ### L3 — AR(1) momentum
 
-`Pipeline._ar_contribution` returns `φ^h · last_eta` for h = 1..n. `φ` is loaded from `spike_model_default.json` (`ar1_phi`); `last_eta` is the most-recent observed post-AR residual, updated via `Pipeline.update_with_actuals`. When `last_eta` is unknown (cold start), L3 contributes zero.
+`Pipeline._ar_contribution` returns `φ^h · last_eta`. `φ` is loaded from `spike_model_default.json` (`ar1_phi`). `last_eta` is set by `Pipeline.update_with_actuals` from the **latest** reconciled hour, and it is that hour's error after the per-hour bias correction, so AR carries only the transient part. **h counts hours from that anchor hour** (v2.20.2): hours at or before it get no AR term, because their prices are known. Earlier versions counted h from the first forecast hour while the anchor could be tomorrow 23:00, which blended tomorrow's realised error into every hour before it. When `last_eta` is unknown (cold start), L3 contributes zero. `compute_forecast` returns the model alone as `mean_model_eur_mwh` and the term as `ar_eur_mwh`.
+
+### Known prices and what the calibrators learn from (v2.20.2)
+
+The coordinator shows every hour whose day-ahead price is **published** as that price (`price_source: "published"` on the forecast row, with P5…P95 collapsed onto it). Only later hours carry the model forecast, so there is no blend between the two. Day entries carry `prices_published`. The lookup is `known_prices.py`.
+
+The calibrators learn only from forecasts made **before** the answer was known:
+
+- The per-hour bias corrector records the model-only forecast (`mean_model_eur_mwh`) for unpublished hours and reconciles it once they publish.
+- DtACI and the per-lead-time verifier record a day's forecast only while none of its prices are published, and never overwrite it after publication. Previously they kept the last forecast before the day began, which was made after its prices were published, so DtACI was calibrated on errors already pulled toward the answer and its day-ahead intervals came out too narrow.
+- State learned under the old protocol is discarded once: the DtACI key includes `known_prices.CALIBRATION_PROTOCOL`, and the verifier's `SCHEMA_VERSION` is 2. Expect wider, honest day-ahead intervals while they re-warm.
 
 ### Softplus floor and hourly bias EMA
 
