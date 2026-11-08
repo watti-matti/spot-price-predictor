@@ -39,7 +39,11 @@ def _stub_ha_and_load_sensor():
                 MEASUREMENT="measurement", TOTAL="total"),
             )
     _fake("homeassistant.config_entries", ConfigEntry=object)
-    _fake("homeassistant.core", HomeAssistant=object)
+    _fake("homeassistant.core", HomeAssistant=object, Event=object,
+          callback=lambda f: f)
+    _fake("homeassistant.helpers.event",
+          async_track_state_change_event=lambda *a, **k: (lambda: None),
+          async_track_time_change=lambda *a, **k: (lambda: None))
     _fake("homeassistant.helpers")
     _fake("homeassistant.helpers.entity_platform",
             AddEntitiesCallback=object)

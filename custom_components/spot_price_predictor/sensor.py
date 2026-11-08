@@ -23,8 +23,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfSpeed
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_change,
+)
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
@@ -731,7 +735,39 @@ def _process_nordpool_data(hass: HomeAssistant, entity_id: str) -> list[dict[str
     )
 
 
-class SpotElectricityPriceSensor(CoordinatorEntity, SensorEntity):
+class _FollowsNordpoolEntity:
+    """Rewrite the sensor whenever the configured Nordpool entity changes.
+
+    These sensors read the Nordpool entity's state and attributes when
+    they are written. As plain coordinator entities they were written only
+    on a coordinator refresh, every 6 hours, so new prices (tomorrow's at
+    ~14:00 local, and every hourly or 15-minute price change) did not
+    appear until the next refresh. The hourly tick also catches the
+    day/night transfer-tariff switch when the spot price itself does not
+    change at that hour.
+    """
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        entity_id = _normalize_entity_id(
+            self._entry.data.get(CONF_NORDPOOL_ENTITY, ""))
+        if not entity_id:
+            return
+        self.async_on_remove(async_track_state_change_event(
+            self.hass, [entity_id], self._handle_nordpool_change))
+        self.async_on_remove(async_track_time_change(
+            self.hass, self._handle_hour_tick, minute=0, second=5))
+
+    @callback
+    def _handle_nordpool_change(self, event: Event) -> None:
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_hour_tick(self, now: datetime) -> None:
+        self.async_write_ha_state()
+
+
+class SpotElectricityPriceSensor(_FollowsNordpoolEntity, CoordinatorEntity, SensorEntity):
     """Actual total consumer electricity price from Nordpool.
 
     Applies the same overhead as the forecast consumer price:
@@ -805,7 +841,7 @@ class SpotElectricityPriceSensor(CoordinatorEntity, SensorEntity):
         return _device_info(self._entry)
 
 
-class SpotElectricitySellingPriceSensor(CoordinatorEntity, SensorEntity):
+class SpotElectricitySellingPriceSensor(_FollowsNordpoolEntity, CoordinatorEntity, SensorEntity):
     """Spot electricity selling price (spot minus PV commission)."""
 
     _attr_has_entity_name = True
