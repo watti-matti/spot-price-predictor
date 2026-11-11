@@ -1,9 +1,10 @@
 """Published (known) day-ahead prices, kept apart from the model forecast.
 
-v2.20.2. Day-ahead prices for tomorrow are published around 14:00 local.
-From then on those hours have a TRUE price, and the integration shows it,
-marked `price_source: "published"`, instead of a model value pulled toward
-it. The model forecast starts after the last published hour.
+Day-ahead prices for tomorrow are published around 14:00 local. From then
+on those hours have a TRUE price. The forecast rows keep the forecast as it
+was ISSUED before publication (v2.20.3) and carry the published price in
+separate fields, so the two can be compared hour by hour. Neither is ever
+blended into the other.
 
 The same boundary decides what the calibrators may learn from: a day's
 forecast is recorded for DtACI and the per-lead-time verifier only while
@@ -61,3 +62,68 @@ def known_until(published: dict[str, float]) -> datetime | None:
     if not published:
         return None
     return datetime.strptime(max(published), "%Y-%m-%dT%H:00").replace(tzinfo=timezone.utc)
+
+
+# ── The issued forecast, kept beside the published price ───────────
+#
+# v2.20.3. When an hour's price is published, the forecast shown for that
+# hour must stay what the model said BEFORE the price was known, so the
+# published price and the genuine forecast can be compared side by side.
+# v2.20.2 replaced it with the published price instead, which made the
+# forecast look perfect exactly where its errors are visible.
+
+#: Forecast fields frozen per hour.
+ISSUED_FIELDS: tuple[str, ...] = (
+    "spot_eur_mwh", "P5_eur_mwh", "P25_eur_mwh", "P50_eur_mwh",
+    "P75_eur_mwh", "P95_eur_mwh",
+)
+ISSUED_SCHEMA_VERSION = 1
+ISSUED_KEEP_HOURS = 72          # keep 3 days of past hours for charts
+
+
+class IssuedForecastLedger:
+    """UTC hour key -> the forecast as last issued before publication.
+
+    `record` overwrites an hour only while its price is unpublished, so
+    the value kept is the last forecast made before the answer was known.
+    """
+
+    def __init__(self) -> None:
+        self.entries: dict[str, dict[str, Any]] = {}
+
+    def record(self, key: str, values: dict[str, float], issued_at: str,
+               published: dict[str, float]) -> None:
+        if key in published:
+            return
+        self.entries[key] = {
+            **{f: float(values[f]) for f in ISSUED_FIELDS if f in values},
+            "issued_at": issued_at,
+        }
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        return self.entries.get(key)
+
+    def prune(self, now: datetime) -> None:
+        cutoff = hour_key(now.astimezone(timezone.utc)
+                          .replace(minute=0, second=0, microsecond=0)
+                          - _hours(ISSUED_KEEP_HOURS))
+        for k in [k for k in self.entries if k < cutoff]:
+            del self.entries[k]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"schema_version": ISSUED_SCHEMA_VERSION, "entries": self.entries}
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> "IssuedForecastLedger":
+        led = cls()
+        if (isinstance(raw, dict)
+                and raw.get("schema_version") == ISSUED_SCHEMA_VERSION
+                and isinstance(raw.get("entries"), dict)):
+            led.entries = {str(k): dict(v) for k, v in raw["entries"].items()
+                           if isinstance(v, dict)}
+        return led
+
+
+def _hours(n: int):
+    from datetime import timedelta
+    return timedelta(hours=n)

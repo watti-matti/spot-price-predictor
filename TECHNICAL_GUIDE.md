@@ -128,9 +128,11 @@ Two invariants the runtime enforces:
 
 `Pipeline._ar_contribution` returns `φ^h · last_eta`. `φ` is loaded from `spike_model_default.json` (`ar1_phi`). `last_eta` is set by `Pipeline.update_with_actuals` from the **latest** reconciled hour, and it is that hour's error after the per-hour bias correction, so AR carries only the transient part. **h counts hours from that anchor hour** (v2.20.2): hours at or before it get no AR term, because their prices are known. Earlier versions counted h from the first forecast hour while the anchor could be tomorrow 23:00, which blended tomorrow's realised error into every hour before it. When `last_eta` is unknown (cold start), L3 contributes zero. `compute_forecast` returns the model alone as `mean_model_eur_mwh` and the term as `ar_eur_mwh`.
 
-### Known prices and what the calibrators learn from (v2.20.2)
+### Known prices and what the calibrators learn from (v2.20.2, v2.20.3)
 
-The coordinator shows every hour whose day-ahead price is **published** as that price (`price_source: "published"` on the forecast row, with P5…P95 collapsed onto it). Only later hours carry the model forecast, so there is no blend between the two. Day entries carry `prices_published`. The lookup is `known_prices.py`.
+**The forecast fields of every row always hold a forecast** (v2.20.3). For an hour whose day-ahead price is published, they hold the forecast **as issued before publication**: the last forecast made while that hour was still unknown, kept in a persisted ledger (`known_prices.IssuedForecastLedger`, `.storage/<domain>_issued_forecast.json`, 72 h of past hours). That's `forecast_origin: "issued"`, with `forecast_issued_at`. If no issued value was kept, for example right after installation, the row shows the forecast recomputed after publication, flagged `forecast_origin: "recomputed"`. The published price goes in separate fields: `published_spot_eur_mwh`, `published_consumer_eur_kwh`, `published_sell_eur_kwh`, with `price_source: "published"`. Nothing is blended or replaced, so the model's errors stay visible next to the real price. (v2.20.2 replaced the forecast with the published price, which hid them; that was reverted.)
+
+Day-level decision quantities use the published price where it exists, and the day entry says so with `prices_published`: the D(k) curves and the CVaR. The lookup is `known_prices.py`.
 
 The calibrators learn only from forecasts made **before** the answer was known:
 

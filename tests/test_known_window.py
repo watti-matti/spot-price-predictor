@@ -122,10 +122,39 @@ def test_without_timestamps_the_previous_ar_behaviour_is_kept(tmp_path):
 COORD = (CC / "coordinator.py").read_text(encoding="utf-8")
 
 
-def test_published_hours_are_shown_as_published():
-    assert 'f["price_source"] = "published" if known is not None else "forecast"' in COORD
-    assert "spot = float(known) if known is not None else float(pipeline_mean[i])" in COORD
+def test_forecast_rows_keep_the_issued_forecast_beside_the_published_price():
+    """v2.20.3: the forecast fields hold a forecast, never the published
+    price (v2.20.2 replaced them, hiding model errors exactly where they
+    are visible); the published price goes in separate fields."""
+    assert 'f["spot_eur_mwh"] = round(spot, 4)' in COORD
+    assert 'spot = fc["spot_eur_mwh"]' in COORD
+    assert 'f["published_spot_eur_mwh"] = round(float(known), 4)' in COORD
+    assert 'f["forecast_origin"] = origin' in COORD
+    assert "spot = float(known) if known is not None" not in COORD
+    assert "self._issued.record(key, current, issued_at, published)" in COORD
     assert "compute_duration_curves(shown, timestamps)" in COORD
+
+
+def test_ledger_keeps_the_last_forecast_before_publication():
+    led = kp.IssuedForecastLedger()
+    k = "2026-11-12T10:00"
+    led.record(k, {"spot_eur_mwh": 50.0, "P5_eur_mwh": 30.0}, "t1", {})
+    led.record(k, {"spot_eur_mwh": 55.0, "P5_eur_mwh": 33.0}, "t2", {})
+    # published now: later forecasts must not overwrite the issued one
+    led.record(k, {"spot_eur_mwh": 90.0}, "t3", {k: 91.0})
+    assert led.get(k) == {"spot_eur_mwh": 55.0, "P5_eur_mwh": 33.0, "issued_at": "t2"}
+
+
+def test_ledger_round_trips_and_prunes():
+    led = kp.IssuedForecastLedger()
+    led.record("2026-11-01T00:00", {"spot_eur_mwh": 1.0}, "a", {})
+    led.record("2026-11-12T00:00", {"spot_eur_mwh": 2.0}, "b", {})
+    back = kp.IssuedForecastLedger.from_dict(led.to_dict())
+    assert back.entries == led.entries
+    back.prune(datetime(2026, 11, 12, 6, tzinfo=timezone.utc))
+    assert list(back.entries) == ["2026-11-12T00:00"]
+    assert kp.IssuedForecastLedger.from_dict({"schema_version": 99, "entries": {}}).entries == {}
+    assert kp.IssuedForecastLedger.from_dict(None).entries == {}
 
 
 def test_bias_corrector_records_the_model_only_forecast():
