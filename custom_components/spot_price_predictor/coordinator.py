@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -265,6 +266,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # current horizon. Their forecasts are no longer recorded for the
         # calibrators (DtACI, per-lead verifier): the answer is known.
         self._published_local_dates: set[str] = set()
+        # v2.20.3: the forecast as issued before each hour's price was
+        # published, persisted in `.storage/<domain>_issued_forecast.json`.
+        self._issued: _kp.IssuedForecastLedger | None = None
+        self._issued_path: Path | None = None
 
         # Build holiday set
         now = datetime.now(timezone.utc)
@@ -1518,6 +1523,34 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 del self._actual_consumer_prices[old]
         return n
 
+    def _issued_init(self) -> None:
+        """Load the issued-forecast ledger. Best-effort: a missing or broken
+        file starts an empty ledger, so published hours then show the
+        forecast recomputed after publication, flagged as such."""
+        if self._issued is not None:
+            return
+        try:
+            base = Path(self.hass.config.path()) / ".storage"
+            base.mkdir(parents=True, exist_ok=True)
+            self._issued_path = base / f"{DOMAIN}_issued_forecast.json"
+            raw = (json.loads(self._issued_path.read_text(encoding="utf-8"))
+                   if self._issued_path.exists() else None)
+            self._issued = _kp.IssuedForecastLedger.from_dict(raw)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Issued forecast: load failed (%s); starting empty", err)
+            self._issued = _kp.IssuedForecastLedger()
+
+    def _issued_save(self) -> None:
+        if self._issued is None or self._issued_path is None:
+            return
+        try:
+            self._issued.prune(datetime.now(timezone.utc))
+            tmp = self._issued_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._issued.to_dict()), encoding="utf-8")
+            tmp.replace(self._issued_path)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Issued forecast: save failed: %s", err)
+
     def _price_verifier_save(self) -> None:
         """Persist verifier state atomically. Best-effort."""
         if self._price_verifier is None or self._price_verifier_path is None:
@@ -1777,6 +1810,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             pipeline_diagnostics: dict[str, Any] = {}
             dk_by_date: dict[str, dict] = {}
             if self._pipeline is not None and forecast:
+                if self._issued is None:
+                    await self.hass.async_add_executor_job(self._issued_init)
                 # Feed realised prices to the per-hour bias corrector and
                 # fan-chart calibrator BEFORE forecasting, so this cycle's
                 # forecast benefits from the freshest correction state.
@@ -1884,6 +1919,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 await self.hass.async_add_executor_job(
                     self._price_verifier_save
                 )
+            if self._issued is not None:
+                await self.hass.async_add_executor_job(self._issued_save)
 
             # Merge into rolling history (keeps past predictions for charts)
             for f in forecast:
@@ -2082,22 +2119,47 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # Overwrite each forecast row with the pipeline's spot, consumer,
         # and fan-chart percentiles. Group consumer prices by local date
         # so we can build the per-day D(k) arrays in one pass.
-        # v2.20.2: hours whose day-ahead price is PUBLISHED show that price,
-        # marked `price_source: "published"`; only later hours carry the
-        # model forecast. No blend between the two.
+        # v2.20.3: the forecast fields of every row hold a FORECAST. For an
+        # hour whose price is published, that is the forecast as ISSUED
+        # before publication (`forecast_origin: "issued"`), or, when none
+        # was kept, the forecast recomputed after it, flagged
+        # `forecast_origin: "recomputed"`. The published price goes in
+        # separate `published_*` fields. Nothing is blended or replaced,
+        # so model errors stay visible next to the real price.
         by_date_consumer: dict[str, list[float]] = {}
-        shown = np.array(pipeline_mean, dtype=float)
+        shown = np.array(pipeline_mean, dtype=float)   # published where known
         published_dates: set[str] = set()
+        issued_at = datetime.now(timezone.utc).isoformat(timespec="minutes")
         for i, f in enumerate(forecast):
             known = None
+            key = None
             try:
-                known = published.get(_kp.hour_key(
-                    _iso_to_naive_ts(f["timestamp"]).replace(tzinfo=timezone.utc)))
+                key = _kp.hour_key(
+                    _iso_to_naive_ts(f["timestamp"]).replace(tzinfo=timezone.utc))
+                known = published.get(key)
             except Exception:
                 known = None
-            spot = float(known) if known is not None else float(pipeline_mean[i])
-            shown[i] = spot
+            current = {"spot_eur_mwh": float(pipeline_mean[i]),
+                       **{f"{q}_eur_mwh": float(out[f"{q}_eur_mwh"][i])
+                          for q in ("P5", "P25", "P50", "P75", "P95")}}
+            fc = current
+            origin = "issued"
+            if known is not None:
+                kept = self._issued.get(key) if (self._issued and key) else None
+                if kept and "spot_eur_mwh" in kept:
+                    fc = {**current, **{k: v for k, v in kept.items()
+                                        if k.endswith("_eur_mwh")}}
+                    f["forecast_issued_at"] = kept.get("issued_at")
+                else:
+                    origin = "recomputed"
+                shown[i] = float(known)
+            else:
+                if self._issued is not None and key:
+                    self._issued.record(key, current, issued_at, published)
+                f["forecast_issued_at"] = issued_at
+            spot = fc["spot_eur_mwh"]
             f["price_source"] = "published" if known is not None else "forecast"
+            f["forecast_origin"] = origin
             f["spot_eur_mwh"] = round(spot, 4)
             consumer = f.get("consumer_eur_kwh")
             try:
@@ -2140,13 +2202,25 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             except Exception:
                 local_date = None
             for q in ("P5", "P25", "P50", "P75", "P95"):
-                # a published price has no forecast uncertainty
-                f[f"{q}_eur_mwh"] = (spot if known is not None
-                                     else float(out[f"{q}_eur_mwh"][i]))
-            if known is not None and local_date is not None:
-                published_dates.add(local_date)
-            if local_date is not None and consumer is not None:
-                by_date_consumer.setdefault(local_date, []).append(float(consumer))
+                f[f"{q}_eur_mwh"] = float(fc[f"{q}_eur_mwh"])
+            day_consumer = consumer
+            if known is not None:
+                f["published_spot_eur_mwh"] = round(float(known), 4)
+                try:
+                    pub_consumer = self._spot_to_consumer_eur_kwh(float(known), is_night)
+                    f["published_consumer_eur_kwh"] = round(pub_consumer, 4)
+                    f["published_sell_eur_kwh"] = round(
+                        self._spot_to_sell_eur_kwh(float(known)), 4)
+                    day_consumer = pub_consumer
+                except Exception:
+                    pass
+                if local_date is not None:
+                    published_dates.add(local_date)
+            # Day-level D(k) and the CVaR use the published price where it
+            # exists: they drive decisions, and the day says so in
+            # `prices_published`. The hourly forecast fields stay forecasts.
+            if local_date is not None and day_consumer is not None:
+                by_date_consumer.setdefault(local_date, []).append(float(day_consumer))
 
         self._published_local_dates = published_dates
         # Spot 24-level D(k) from the shown series: published prices where
@@ -2535,8 +2609,14 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                             day_buys = []
                             break
                         f_row = forecast[idx]
-                        day_buys.append(float(f_row.get("consumer_eur_kwh", 0.0)))
-                        day_sells.append(float(f_row.get("sell_eur_kwh", 0.0)))
+                        # published prices where known (v2.20.3): the CVaR
+                        # is a decision quantity, the row keeps the forecast
+                        day_buys.append(float(f_row.get(
+                            "published_consumer_eur_kwh",
+                            f_row.get("consumer_eur_kwh", 0.0))))
+                        day_sells.append(float(f_row.get(
+                            "published_sell_eur_kwh",
+                            f_row.get("sell_eur_kwh", 0.0))))
                         day_pvs.append(float(f_row.get("pv_production_kwh", 0.0)))
                         day_cons_fallback.append(
                             float(f_row.get("baseload_kwh", 0.0)))
