@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.20.2-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.20.3-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.20)
 
+- **v2.20.3** — **the forecast is no longer replaced by the published price.** v2.20.2 showed published hours as the published price in the forecast fields, which hid the model's errors exactly where they become visible. The forecast fields now always hold the forecast **as issued before publication** (`forecast_origin: "issued"`), and the published price comes in separate `published_*` fields, so the genuine forecast and the real price can be compared side by side.
 - **v2.20.2** — **no more blending between the model and published prices.** Hours whose day-ahead price is published now show that price (`price_source: "published"`); the model forecast starts after the last published hour. The AR momentum term is anchored on that hour instead of being smeared back over it, and DtACI and the lead-time verifier now learn only from forecasts made *before* a day's prices were known. Previously they scored forecasts already pulled toward the answer, so the day-ahead intervals were too narrow. Expect wider, honest DtACI bands for 1–3 weeks after upgrading.
 - **v2.20.1** — `Spot Electricity Price` and `Spot Electricity Selling Price` now update as soon as the Nordpool sensor changes. They were written only on the 6-hourly coordinator refresh, so tomorrow's prices (published ~14:00–14:30) and the hourly or 15-minute price changes showed up hours late. No model change.
 - **v2.20.0** — **new forecast model, about 12 % more accurate out-of-sample.** The seasonal baseline no longer carries weather or nuclear outages, weekends and holidays get their own intraday profile (the workday morning peak no longer appears on Saturdays), the daily shape deepens on expensive days, wind and solar scale with installed capacity, and nuclear service breaks raise the forecast when the market is tight. Against v2.19.0 on the months after the new model's training data: MAE 24.61 → 21.63 EUR/MWh, every lead day better, the top-decile price hours 78.8 → 59.2. The bias corrector and fan chart cold-start once (new model fingerprint). A Fingrid API key is recommended: without it, the capacity terms use the model's train-time values and the nuclear term stays off. See [docs/RELEASE_NOTES_v2.20.0.md](docs/RELEASE_NOTES_v2.20.0.md).
