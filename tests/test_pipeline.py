@@ -85,13 +85,17 @@ def test_pipeline_loads_shipped_artifacts(tmp_path: Path) -> None:
     p = _make_pipeline(tmp_path)
     # v2.20.0: intercept + 8 features. Capacity-aware wind/solar (GW),
     # the 3 LAGGED neighbour zones, and the demand flags. Y_fi_lag168 is
-    # gone: the coordinator never supplies it.
+    # gone: the coordinator never supplies it. v2.21.0 adds neighbour
+    # wind per area, alone and x FI calm.
     assert p._ridge_coef.shape == (len(p._features),)
     assert tuple(p._features) == (
         "intercept", "is_workday", "Y_wind_gw", "Y_solar_gw", "Y_temp",
         "Y_se1_lag168", "Y_se3_lag168", "Y_ee_lag168", "is_holiday",
+        "Y_nw_se_north", "Y_nw_se_south", "Y_nw_ee",
+        "Y_nw_se_north_calm", "Y_nw_se_south_calm", "Y_nw_ee_calm",
     )
     assert p._nuclear is not None and p._blend is not None
+    assert p.neighbour_wind_areas is not None
     assert -1.0 < p._ar1_phi < 1.0
     assert isinstance(p._gpd_right, dict)
     assert p._eta_sigma > 0

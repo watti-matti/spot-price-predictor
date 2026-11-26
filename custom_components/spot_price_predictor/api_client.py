@@ -150,6 +150,69 @@ class SpotPriceApiClient:
                       len(result), len(location_data), len(FINLAND_LOCATIONS))
         return result
 
+    async def fetch_neighbour_wind(
+        self, areas: dict[str, list[dict[str, float]]],
+    ) -> dict[str, Any]:
+        """Wind forecast at the neighbour wind sites, in ONE Open-Meteo
+        request for every site.
+
+        `areas` is {area: [{lat, lon, wind_weight}]}, as the model artifact
+        declares it. Returns {"time": [UTC ISO], area: {"wind": [...],
+        "temp": [...]}} with weighted means per area; a site with no value
+        for an hour drops out of that hour's mean. Raises ApiClientError on
+        failure: the caller then runs without neighbour wind.
+        """
+        sites = [(a, s) for a, ss in areas.items() for s in ss]
+        if not sites:
+            return {}
+        params = {
+            "latitude": ",".join(f"{s['lat']:.2f}" for _, s in sites),
+            "longitude": ",".join(f"{s['lon']:.2f}" for _, s in sites),
+            "hourly": "wind_speed_120m,temperature_2m",
+            "wind_speed_unit": "ms",
+            "forecast_days": 8,
+            "timezone": "UTC",
+        }
+        try:
+            async with self._session.get(API_OPENMETEO_FORECAST, params=params) as resp:
+                resp.raise_for_status()
+                data = await resp.json()
+        except Exception as err:
+            raise ApiClientError(f"neighbour wind fetch failed: {err}") from err
+        if isinstance(data, dict):        # a single site comes back unwrapped
+            data = [data]
+        if not isinstance(data, list) or len(data) != len(sites):
+            raise ApiClientError("neighbour wind: unexpected response shape")
+        times = (data[0].get("hourly") or {}).get("time") or []
+        n = len(times)
+        acc: dict[str, dict[str, list[float]]] = {
+            a: {k: [0.0] * n for k in ("w", "t", "ww", "wt")} for a in areas}
+        for (area, site), d in zip(sites, data):
+            h = d.get("hourly") or {}
+            if (h.get("time") or []) != times:
+                continue
+            wgt = float(site.get("wind_weight") or 0.0)
+            for i, (w, t) in enumerate(zip(h.get("wind_speed_120m") or [],
+                                           h.get("temperature_2m") or [])):
+                if w is not None:
+                    acc[area]["w"][i] += float(w) * wgt
+                    acc[area]["ww"][i] += wgt
+                if t is not None:
+                    acc[area]["t"][i] += float(t) * wgt
+                    acc[area]["wt"][i] += wgt
+        nan = float("nan")
+        out: dict[str, Any] = {"time": [
+            str(t) if ("+" in str(t) or str(t).endswith("Z")) else f"{t}+00:00"
+            for t in times]}
+        for area, a in acc.items():
+            out[area] = {
+                "wind": [a["w"][i] / a["ww"][i] if a["ww"][i] > 0 else nan for i in range(n)],
+                "temp": [a["t"][i] / a["wt"][i] if a["wt"][i] > 0 else nan for i in range(n)],
+            }
+        _LOGGER.info("Neighbour wind: %d hours for %d areas (%d sites, one request)",
+                     n, len(areas), len(sites))
+        return out
+
     # ------------------------------------------------------------------
     # Sahkotin spot prices (Finland)
     # ------------------------------------------------------------------
@@ -541,9 +604,20 @@ class SpotPriceApiClient:
             periods: list of {start: str, end: str, unavailable_mw: float,
                               available_mw: float}
         """
+        # v2.21.0: ask for nuclear production/generation messages published
+        # in the last 400 days (latest version of each; outdated versions
+        # are excluded by default). The bare endpoint returns only the
+        # newest messages of every fuel and area, which can push Finnish
+        # nuclear outages out of the page.
+        since = (datetime.now(timezone.utc) - timedelta(days=400)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        params = [("limit", "2000"), ("fuelTypes", str(UMM_FUEL_TYPE_NUCLEAR)),
+                  ("messageTypes", "1"), ("messageTypes", "2"),
+                  ("publicationStartDate", since)]
         try:
             async with self._session.get(
                 API_NORDPOOL_UMM,
+                params=params,
                 headers={"Accept": "application/json"},
                 timeout=30,
             ) as resp:

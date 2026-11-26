@@ -157,6 +157,9 @@ NON_POSITIVE_FEATURES: tuple[str, ...] = (
     # v2.20.0 capacity-aware forms (GW of potential generation)
     "Y_wind_gw",
     "Y_solar_gw",
+    # v2.21.0 neighbour wind (SE north / SE south / EE), alone and x FI calm
+    "Y_nw_se_north", "Y_nw_se_south", "Y_nw_ee",
+    "Y_nw_se_north_calm", "Y_nw_se_south_calm", "Y_nw_ee_calm",
 )
 
 # -- v2.20.0 model blocks (all optional, gated on the artifact) ------
@@ -283,6 +286,9 @@ class Pipeline:
                           self._capacity_ref)
         self._nuclear = self._spike_artifact.get("nuclear") or None
         self._blend = self._spike_artifact.get("intraday_blend") or None
+        # v2.21.0: neighbour wind. The block names the wind sites per area,
+        # so the live fetch uses exactly the sites the model was trained on.
+        self._neighbour_wind = self._spike_artifact.get("neighbour_wind") or None
 
         # Persisted calibrator state is only meaningful for the model it
         # was learned against; drop it when the model has changed.
@@ -314,6 +320,13 @@ class Pipeline:
         # datetime64[s]). The AR decay is counted from this hour, and
         # hours at or before it get no AR term: their prices are known.
         self._last_eta_ts: np.datetime64 | None = None
+
+    @property
+    def neighbour_wind_areas(self) -> dict[str, list[dict]] | None:
+        """Wind sites per neighbour area ({area: [{lat, lon, wind_weight}]})
+        for artifacts with a neighbour-wind block, else None."""
+        nw = self._neighbour_wind
+        return dict(nw.get("areas") or {}) if nw else None
 
     @property
     def model_fingerprint(self) -> str:
@@ -591,6 +604,7 @@ class Pipeline:
         is_holiday: np.ndarray | None = None,
         wind_capacity_mw: np.ndarray | float | None = None,
         solar_capacity_mw: np.ndarray | float | None = None,
+        neighbour_wind: Mapping[str, Mapping[str, np.ndarray]] | None = None,
     ) -> np.ndarray:
         """Build the L2 Ridge design matrix in the order declared by
         the artifact's `ridge_features` field (see `__init__`).
@@ -696,6 +710,9 @@ class Pipeline:
         if Y_wind_gw is not None:
             named["Y_wind_gw"] = Y_wind_gw
             named["Y_solar_gw"] = Y_solar_gw
+        if self._neighbour_wind is not None:
+            named.update(self._neighbour_wind_features(
+                timestamps, wind, neighbour_wind or {}))
 
         cols = []
         for f in self._features:
@@ -708,6 +725,35 @@ class Pipeline:
                 _LOGGER.warning("pipeline:unknown feature in artifact: %s", f)
                 cols.append(np.zeros(n, dtype=float))
         return np.column_stack(cols)
+
+    def _neighbour_wind_features(
+        self, timestamps: np.ndarray, fi_wind: np.ndarray,
+        neighbour_wind: Mapping[str, Mapping[str, np.ndarray]],
+    ) -> dict[str, np.ndarray]:
+        """`Y_nw_<area>` (deseasonalised turbine proxy) and
+        `Y_nw_<area>_calm` (the same x FI calm). An area without a usable
+        forecast contributes zero, i.e. the seasonal-normal neighbour wind;
+        a single missing hour likewise."""
+        n = len(timestamps)
+        calm_cfg = self._neighbour_wind.get("calm") or {}
+        mid = float(calm_cfg.get("mid", 7.5))
+        width = float(calm_cfg.get("width", 1.5))
+        calm = 1.0 - 1.0 / (1.0 + np.exp(-(np.asarray(fi_wind, float) - mid) / width))
+        out: dict[str, np.ndarray] = {}
+        for area in (self._neighbour_wind.get("areas") or {}):
+            y = np.zeros(n, dtype=float)
+            src = neighbour_wind.get(area) if isinstance(neighbour_wind, Mapping) else None
+            comp = self._physics_seasonal.get(f"nw_{area}")
+            if src is not None and comp:
+                w = np.asarray(src.get("wind", []), dtype=float)
+                t = np.asarray(src.get("temp", []), dtype=float)
+                if w.shape == (n,) and t.shape == (n,):
+                    rho = _sigmoid_turbine_rho(w, t)
+                    yv = rho - _sd.compute_seasonal_part(timestamps, comp)
+                    y = np.where(np.isfinite(yv), yv, 0.0)
+            out[f"Y_nw_{area}"] = y
+            out[f"Y_nw_{area}_calm"] = y * calm
+        return out
 
     @staticmethod
     def _local_calendar(timestamps: np.ndarray
@@ -847,6 +893,7 @@ class Pipeline:
         wind_capacity_mw: np.ndarray | float | None = None,
         solar_capacity_mw: np.ndarray | float | None = None,
         nuclear_deficit_gw: np.ndarray | float | None = None,
+        neighbour_wind: Mapping[str, Mapping[str, np.ndarray]] | None = None,
     ) -> dict[str, np.ndarray]:
         """Compute the hourly forecast.
 
@@ -876,6 +923,11 @@ class Pipeline:
             nuclear_deficit_gw: sustained nuclear deficit (GW), e.g. from
                 `nuclear_deficit_gw()`. Used only by artifacts with a
                 `nuclear` block; None means full availability.
+            neighbour_wind: {area: {"wind": m/s, "temp": deg C}} forecast
+                arrays at the artifact's neighbour sites (see
+                `neighbour_wind_areas`). Used only by artifacts with a
+                `neighbour_wind` block; a missing area means seasonal-normal
+                wind there.
 
         Returns:
             Dict with keys:
@@ -909,7 +961,8 @@ class Pipeline:
             netload_lag168=netload_lag168,
             is_holiday=is_holiday,
             wind_capacity_mw=wind_capacity_mw,
-            solar_capacity_mw=solar_capacity_mw)
+            solar_capacity_mw=solar_capacity_mw,
+            neighbour_wind=neighbour_wind)
         ridge = X @ self._ridge_coef
 
         # L3 AR(1) propagation

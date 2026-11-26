@@ -72,6 +72,7 @@ def _load(name):
 pipeline_mod = _load("pipeline")
 hc = _load("hourly_calibration")
 holidays_mod = _load("holidays")
+ns_mod = _load("nuclear_schedule")
 
 spec = importlib.util.spec_from_file_location("wfl1", REPO / "studies" / "exp_weather_free_l1.py")
 wfl1 = importlib.util.module_from_spec(spec)
@@ -93,6 +94,18 @@ def main() -> None:
     ap.add_argument("--issued-weather", type=Path, default=None,
                     help="fi_weather_issued.parquet: give each forecast hour the weather "
                          "as issued ceil(lead_h / 24) days before the hour")
+    ap.add_argument("--neighbour-weather", type=Path, default=None,
+                    help="directory with market_neighbour_weather[_issued].parquet, "
+                         "for candidates with a neighbour_wind block")
+    ap.add_argument("--oos-from", default=None, help="out-of-sample start (UTC date)")
+    ap.add_argument("--umm", type=Path, default=None,
+                    help="market_umm_nuclear.parquet: give candidates the hourly "
+                         "deficit schedule (runtime nuclear_schedule) from the UMM "
+                         "messages as known at each origin")
+    ap.add_argument("--umm-arms", default="",
+                    help="comma list of candidate labels that get the schedule "
+                         "(default: all candidates)")
+    ap.add_argument("--dump", action="store_true", help="also write the per-hour rows")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--prod-data-dir", type=Path, default=REPO / "tests" / "fixtures" / "v2_17_1",
                     help="artifacts of the production reference (default: v2.17.1)")
@@ -146,6 +159,33 @@ def main() -> None:
               for k, c in (("wind", "wind_speed_weighted"), ("solar", "solar_irradiance_weighted"),
                            ("temp", "temperature_weighted"))}
 
+    # neighbour wind: analysis + issued per lead, as for the FI weather
+    nwA = nwI = None
+    if args.neighbour_weather is not None:
+        def _utc(fr):
+            fr.index = pd.DatetimeIndex(fr.index)
+            return (fr.tz_localize("UTC") if fr.index.tz is None else fr.tz_convert("UTC")).reindex(idx)
+        nwA = _utc(pd.read_parquet(args.neighbour_weather / "market_neighbour_weather.parquet"))
+        fI = args.neighbour_weather / "market_neighbour_weather_issued.parquet"
+        nwI = _utc(pd.read_parquet(fI)) if (iw is not None and fI.exists()) else None
+
+    def neighbour_wind(areas, hs, p0):
+        if nwA is None or not areas:
+            return None
+        lead = np.clip(np.ceil((hs - p0) / 24.0).astype(int), 1, 7)
+        out = {}
+        for a in areas:
+            v = {}
+            for k, c in (("wind", "wind_speed_weighted"), ("temp", "temperature_weighted")):
+                base = nwA[f"{a}_{c}"].values[hs]
+                if nwI is not None:
+                    M = np.vstack([nwI[f"{a}_{c}_l{L}"].values for L in range(1, 8)])
+                    x = M[lead - 1, hs]
+                    base = np.where(np.isfinite(x), x, base)
+                v[k] = base
+            out[a] = v
+        return out
+
     def weather(name, hs, p0):
         if iw is None:
             return base_w[name][hs]
@@ -160,6 +200,24 @@ def main() -> None:
     # nuclear output, and installed capacity, both as known at the origin
     nuc_mw = pd.Series(df["nuclear_mw"].values * 4372.0, index=idx)
     nuc_max24 = nuc_mw.rolling(24, min_periods=12).max().values
+    umm = None
+    if args.umm is not None:
+        sys.path.insert(0, str(REPO))
+        from src import umm_history as _um
+        umm = pd.read_parquet(args.umm)
+        umm = umm[umm["area"] == "FI"]
+    umm_arms = set(a for a in args.umm_arms.split(",") if a) or set(cands)
+
+    def schedule_at(o):
+        """The UMM schedule as known at origin o, in the live fetch format."""
+        k = _um.as_known_at(umm, o)
+        out = []
+        for unit, g in k.groupby("unit"):
+            out.append({"plant": unit, "periods": [
+                {"start": s_.isoformat(), "end": e_.isoformat(), "unavailable_mw": float(mw or 0.0)}
+                for s_, e_, mw in zip(g["start"], g["stop"], g["unavailable_mw"])]})
+        return out
+
     groups = R.groupby("o", sort=True).indices
     for i, (p0, rows) in enumerate(groups.items()):
         hs = R["t"].values[rows]
@@ -168,6 +226,8 @@ def main() -> None:
         published = hs - 168 <= p0 + wfl1.PUBLISHED_AHEAD_H
         lag_real = np.where(published, np.nan_to_num(Yfi[hs - 168]), 0.0)
         now = pd.Timestamp(ts_all[p0]).tz_localize("UTC").to_pydatetime()
+        sched = schedule_at(idx[p0]) if umm is not None else None
+        hours_dt = [pd.Timestamp(t).tz_localize("UTC").to_pydatetime() for t in tsh]             if umm is not None else None
         for a, p in pipes.items():
             extra = {}
             if a in cands:
@@ -175,6 +235,11 @@ def main() -> None:
                          "solar_capacity_mw": float(df["solar_capacity_mw"].values[p0]),
                          "nuclear_deficit_gw": p.nuclear_deficit_gw(
                              float(nuc_max24[p0 - 1]), now=now)}
+                if sched is not None and a in umm_arms and extra["nuclear_deficit_gw"] is not None:
+                    extra["nuclear_deficit_gw"] = np.asarray(ns_mod.deficit_schedule_gw(
+                        extra["nuclear_deficit_gw"], sched, now, hours_dt), dtype=float)
+                if p.neighbour_wind_areas:
+                    extra["neighbour_wind"] = neighbour_wind(p.neighbour_wind_areas, hs, p0)
             if prev[a] is not None:
                 ph, pr = prev[a]
                 m = (ph <= p0) & np.isfinite(fi[ph])
@@ -201,7 +266,8 @@ def main() -> None:
         R[a] = preds[a]
         R[a + "#raw"] = praw[a]
     R["ts"] = idx[R["t"].values]
-    oos = R["ts"] >= PROD_OOS_FROM
+    oos_from = pd.Timestamp(args.oos_from, tz="UTC") if args.oos_from else PROD_OOS_FROM
+    oos = R["ts"] >= oos_from
     cols = arms + compare
     p90 = float(np.nanpercentile(fi[(idx >= wfl1.TRAIN_FROM) & (idx < wfl1.EVAL_START)], 90))
 
@@ -227,7 +293,7 @@ def main() -> None:
         return res
 
     out = {"full": block(np.ones(len(R), bool), "full eval window (mostly in-sample for PROD)"),
-           "oos": block(oos.values, f"PROD out-of-sample: targets from {PROD_OOS_FROM.date()}"),
+           "oos": block(oos.values, f"out-of-sample: targets from {oos_from.date()}"),
            "notes": {"prod_artifact": pipes["PROD"]._spike_artifact.get("version"),
                      "prod_fingerprint": pipes["PROD"].model_fingerprint}}
     for k in ("full", "oos"):
@@ -243,6 +309,10 @@ def main() -> None:
     jp = args.out / "score_production_model.json"
     jp.write_text(json.dumps(out, indent=1))
     print(f"\nwrote {jp}")
+    if args.dump:
+        rp = args.out / "score_production_model_rows.parquet"
+        R[["t", "o", "lead", "act"] + cols].to_parquet(rp)
+        print(f"wrote {rp}")
 
 
 if __name__ == "__main__":

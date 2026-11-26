@@ -114,6 +114,25 @@ def _validate_model(seasonal: dict, spike: dict) -> None:
     for block in ("nuclear", "intraday_blend"):
         if not spike.get(block):
             raise ValueError(f"{block} block missing")
+    # v2.21.0 neighbour wind: every area needs its sites, its seasonal
+    # components and non-positive coefficients
+    nw = spike.get("neighbour_wind")
+    nw_feats = [f for f in feats if f.startswith("Y_nw_")]
+    if nw_feats and not nw:
+        raise ValueError("neighbour-wind features without a neighbour_wind block")
+    if nw:
+        phys = spike.get("physics_seasonal") or {}
+        for area, sites in (nw.get("areas") or {}).items():
+            if not sites:
+                raise ValueError(f"neighbour_wind area {area} has no sites")
+            if f"nw_{area}" not in phys:
+                raise ValueError(f"physics_seasonal lacks nw_{area}")
+            for name in (f"Y_nw_{area}", f"Y_nw_{area}_calm"):
+                if name not in feats:
+                    raise ValueError(f"{name} missing from the trained feature set")
+        for name in nw_feats:
+            if coef[feats.index(name) + 1] > 0.0:
+                raise ValueError(f"{name} coefficient is positive")
 
 
 def retrain_model(repo_root: Path, data_dir: Path,
@@ -131,7 +150,15 @@ def retrain_model(repo_root: Path, data_dir: Path,
 
     store = Path(data_store) if data_store else repo_root / "data_store"
     _LOGGER.info("retrain: fitting the v2.20.0 model from %s (from %s)", store, TRAIN_FROM)
-    seasonal, spike, meta = bwf.build(store, TRAIN_FROM, None, log=_LOGGER.info)
+    # v2.21.0: neighbour wind, when the store holds its weather. Without
+    # it the model is trained as v2.20 (no neighbour_wind block).
+    nw = store / "market_neighbour_weather.parquet"
+    if not nw.exists():
+        _LOGGER.warning("retrain: %s missing; training WITHOUT neighbour wind "
+                        "(run `python src/data_store.py update` first)", nw)
+    seasonal, spike, meta = bwf.build(store, TRAIN_FROM, None,
+                                      neighbour_wind=nw if nw.exists() else None,
+                                      log=_LOGGER.info)
     _validate_model(seasonal, spike)
     _atomic_write_json(data_dir / "seasonal_components_default.json", seasonal)
     _atomic_write_json(data_dir / "spike_model_default.json", spike)

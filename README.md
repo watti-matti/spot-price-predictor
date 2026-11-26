@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.20.3-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.21.0-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -21,7 +21,17 @@
 - **Refit on demand** — the `spot_price_predictor.retrain_models` Home Assistant service refits the L1 seasonal, L2/L3/L4 spike, and (optionally) solar sub-model artifacts and reloads the pipeline without a Home Assistant restart.
 - **All data sources are free.** The integration ships pre-trained artifacts and works out of the box after picking your distribution operator.
 
-## Recent changes (v2.12 → v2.20)
+## Recent changes (v2.12 → v2.21)
+
+- **v2.21.0** — **wind in Sweden and Estonia now enters the forecast, about 5 % more accurate.**
+  - **What's new:** when Finland's own wind is weak, Finland imports, and the price then follows its neighbours. The model now reads the wind forecast at 15 wind sites in northern Sweden (SE1–SE2), southern Sweden (SE3–SE4) and Estonia. More neighbour wind on a calm Finnish day lowers the forecast; on a windy Finnish day it has no effect. One extra keyless Open-Meteo request per cycle; no new key.
+  - **Accuracy** (a model trained to 2025-11-01, scored on the next 13 months through the real `Pipeline` with the weather as issued):
+    - MAE 28.23 → 26.76 EUR/MWh against the same model without neighbour wind (−5.2 %, t 4.5)
+    - top-10 % price hours −5.1 %
+    - every lead day better, most at 2–3 days ahead (−8.5 %)
+    - winter only −2.8 % (not significant)
+  - **Other changes:** the shipped model is retrained to 2026-11-26. The retrain service and the data store now include the neighbour weather. If the neighbour fetch fails, the model assumes normal neighbour wind. The bias corrector and fan chart cold-start once.
+  - See [docs/RELEASE_NOTES_v2.21.0.md](docs/RELEASE_NOTES_v2.21.0.md).
 
 - **v2.20.3** — **the forecast is no longer replaced by the published price.** v2.20.2 showed published hours as the published price in the forecast fields, which hid the model's errors exactly where they become visible. The forecast fields now always hold the forecast **as issued before publication** (`forecast_origin: "issued"`), and the published price comes in separate `published_*` fields, so the genuine forecast and the real price can be compared side by side.
 - **v2.20.2** — **no more blending between the model and published prices.** Hours whose day-ahead price is published now show that price (`price_source: "published"`); the model forecast starts after the last published hour. The AR momentum term is anchored on that hour instead of being smeared back over it, and DtACI and the lead-time verifier now learn only from forecasts made *before* a day's prices were known. Previously they scored forecasts already pulled toward the answer, so the day-ahead intervals were too narrow. Expect wider, honest DtACI bands for 1–3 weeks after upgrading.
@@ -69,7 +79,7 @@ local clock) and a 9-week-smoothed annual curve.
 
 The same point forecast is then passed through the **L4 GPD POT spike model**, which samples 500 paths from a Normal body + Generalized Pareto right/left tails to produce the per-hour `P5_eur_mwh` … `P95_eur_mwh` fan-chart bands.
 
-### L2 Ridge — the features (v2.20.0)
+### L2 Ridge — the features (v2.21.0)
 
 Defined as `RIDGE_FEATURES` in [`pipeline.py`](custom_components/spot_price_predictor/pipeline.py). The shipped `data/spike_model_default.json` lists the same order in its `ridge_features` field; the pipeline is feature-list-driven and always reads from the artifact.
 
@@ -84,6 +94,8 @@ Defined as `RIDGE_FEATURES` in [`pipeline.py`](custom_components/spot_price_pred
 | 7 | `Y_se3_lag168` | deseasonalized SE3 spot 168 h earlier — Sweden zone 3, the FennoSkan cable terminus |
 | 8 | `Y_ee_lag168` | deseasonalized EE spot 168 h earlier — Estonia, the Estlink terminus |
 | 9 | `is_holiday` | public-holiday flag on the local date |
+| 10–12 | `Y_nw_se_north`, `Y_nw_se_south`, `Y_nw_ee` | neighbour wind proxy per area: the same turbine curve as FI wind, at the area's wind sites, deseasonalized (v2.21.0; fitted to 0 so far) |
+| 13–15 | `Y_nw_<area>_calm` | the same × FI calm, `1 − σ((FI wind − 7.5) / 1.5)`: neighbour wind lowers the FI price when Finland is calm (v2.21.0) |
 
 Outside the ridge, the artifact carries two more terms: the **nuclear** service-break term,
 `deficit_GW × 24.8 × σ((P_base − 60) / 15)`, where the deficit is the fleet's trailing-24 h maximum output below
@@ -93,9 +105,9 @@ type at 10 / 45 / 100 EUR/MWh, interpolated by the day's forecast level.
 Two invariants the runtime enforces:
 
 - **Cross-border prices are lagged 168 h, never same-hour.** FI, SE1, SE3 and EE clear in the *same* day-ahead auction, so a same-hour neighbour price is never observable before the target it predicts. Guarded by `test_artifact_declares_no_same_hour_neighbour_features`.
-- **Wind and PV coefficients are constrained ≤ 0.** Zero-marginal-cost generation can only lower the price. The trainer fits under the constraint; `Pipeline._enforce_physics_signs` clamps any positive coefficient at load.
+- **Wind and PV coefficients, Finnish and neighbour, are constrained ≤ 0.** Zero-marginal-cost generation can only lower the price. The trainer fits under the constraint; `Pipeline._enforce_physics_signs` clamps any positive coefficient at load.
 
-Coefficients live in `data/spike_model_default.json` under `ridge_coef` (the intercept is **first**, and the artifact's `ridge_features` omits it); the nuclear and blend terms are in its `nuclear` and `intraday_blend` blocks, installed capacity at train end in `capacity_reference`.
+Coefficients live in `data/spike_model_default.json` under `ridge_coef` (the intercept is **first**, and the artifact's `ridge_features` omits it); the nuclear and blend terms are in its `nuclear` and `intraday_blend` blocks, installed capacity at train end in `capacity_reference`, and the neighbour wind sites in `neighbour_wind`. The integration fetches exactly those sites, so training and inference use the same ones.
 
 ### Inputs the pipeline consumes
 
@@ -104,13 +116,14 @@ Coefficients live in `data/spike_model_default.json` under `ridge_coef` (the int
 | `wind` (m/s at 120 m), `solar` (GHI W/m²), `temp` (°C) | Open-Meteo, 7 capacity-weighted Finnish sites |
 | Installed wind / PV capacity | Fingrid #268 / #267 (falls back to the model's train-time capacity) |
 | Nuclear trailing-24 h maximum output | Fingrid #188 (no key → nuclear term off) |
+| Neighbour wind / temperature (SE north, SE south, EE) | Open-Meteo, 15 sites from the artifact's `neighbour_wind` block, one request (v2.21.0; a failed fetch means normal neighbour wind) |
 | Neighbour spot prices (SE1, SE3, EE) | elprisetjustnu.se + Elering, via `fetch_neighbor_prices()` |
 | Hourly seasonal components for FI / SE1 / SE3 / EE / temperature | `data/seasonal_components_default.json` |
 | Ridge β, AR(1) φ, GPD tail params, Normal-body μ/σ | `data/spike_model_default.json` |
 
 ### Inputs fetched but not currently consumed by the spot model
 
-The integration also fetches Fingrid datasets #165 / #246 / #247 and Nord Pool UMM nuclear-outage schedules. These streams feed the legacy duration model and some auxiliary diagnostics. Nuclear enters the spot forecast since v2.20.0, but only as a *sustained* deficit gated by the price level: an hourly deficit from realised output is partly caused by the price (the fleet curtails in cheap hours), and a flat EUR/MWh per GW raised the cheap hours, which is why earlier nuclear features failed. UMM adds nothing over the real-time output for this form (studies/results/exp_weather_free_l1.md).
+The integration also fetches Fingrid datasets #165 / #246 / #247 and Nord Pool UMM nuclear-outage schedules. These streams feed the legacy duration model and some auxiliary diagnostics. Nuclear enters the spot forecast since v2.20.0, but only as a *sustained* deficit gated by the price level: an hourly deficit from realised output is partly caused by the price (the fleet curtails in cheap hours), and a flat EUR/MWh per GW raised the cheap hours, which is why earlier nuclear features failed. Feeding the UMM schedule into this term was tested in v2.21 and is **not** used: it fixes the stale deficit when units return (+6 to +11 % in those hours), but the term over-reacts when an outage starts, and the top-10 % price hours get worse ([studies/results/step1_umm_nuclear.md](studies/results/step1_umm_nuclear.md)).
 
 ## Sensors Created
 
@@ -160,6 +173,21 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 | `source` | string | `"spot_price_predictor L1+L2+L3+L4"`. |
 | `confidence_band` | dict `{p5: [...], p95: [...]}` | L4 fan-chart bands per hour, in EUR/kWh. Risk-aware consumers can use these directly. |
 | `last_updated` | ISO timestamp | Coordinator cycle that produced this forecast. |
+
+**Empirical accuracy, v2.21 (neighbour wind).** Two models trained the same way to 2025-11-01, one with and
+one without neighbour wind, scored through the real `Pipeline` on 2025-11-01 … 2026-11-25 (393 forecasts, out of
+sample for both) with the weather as issued. v2.19.0 is shown for reference; it was trained to 2026-06/07, so the
+comparison favours it. Results: `studies/results/score_neighbour_wind.json`, [studies/results/step1_neighbour_wind.md](studies/results/step1_neighbour_wind.md).
+
+| | v2.19.0 | v2.20 recipe | v2.21 recipe |
+|---|--:|--:|--:|
+| MAE, all hours | 29.12 | 28.23 | **26.76** (−5.2 % vs v2.20, t 4.5) |
+| winter (Nov–Feb) | | 33.57 | 32.62 (−2.8 %, t 1.7) |
+| top-10 % price hours | | 61.20 | 58.08 (−5.1 %) |
+
+MAE by lead day, v2.20 → v2.21 recipe: 19.5 → 18.5 / 24.2 → 22.1 / 26.0 → 23.8 / 27.6 → 25.7 / 31.0 → 29.6 /
+32.8 → 31.7 / 35.2 → 34.5. The shipped v2.21.0 model is retrained on the same data to 2026-11-26, so it has no
+out-of-sample window yet.
 
 **Empirical accuracy, v2.20 — scored with weather as it was actually issued.** The real `Pipeline`, called as
 the coordinator calls it, with each forecast hour given the weather forecast issued `ceil(lead / 24)` days before
@@ -266,14 +294,14 @@ All sources are free; the Fingrid API key is also free (email registration at [d
 
 | Source | API client method | Role in current system |
 |---|---|---|
-| [Open-Meteo](https://open-meteo.com) | `fetch_weather()` | Wind (120 m), solar (GHI), temperature — **driving inputs of the L2 Ridge.** |
+| [Open-Meteo](https://open-meteo.com) | `fetch_weather()`, `fetch_neighbour_wind()` | Wind (120 m), solar (GHI), temperature — **driving inputs of the L2 Ridge** — and, since v2.21.0, wind and temperature at 15 Swedish and Estonian wind sites in one request. |
 | [Open-Meteo Historical](https://historical-forecast-api.open-meteo.com) | — | Used by the retraining scripts (not by inference). |
 | [Sahkotin](https://sahkotin.fi) | `fetch_spot_prices()`, `fetch_spot_prices_historical()` | FI Nord Pool spot (current + last 2 days). Feeds the actual-D(k) prepend for past days; feeds the legacy duration model. |
 | [elprisetjustnu.se](https://www.elprisetjustnu.se) | `fetch_neighbor_prices()` | SE1, SE3 day-ahead spot — duration model input only, not in the spot-pipeline features. |
 | [Elering](https://dashboard.elering.ee) | `fetch_neighbor_prices()` | EE day-ahead spot — same as SE1/SE3. |
 | [Fingrid #188](https://data.fingrid.fi) | `fetch_fingrid_data()` | Real-time nuclear production. Fed into the duration model as `nuclear_deficit`; not in the spot-pipeline features. |
 | [Fingrid #165 / #246 / #247](https://data.fingrid.fi) | `fetch_fingrid_forecasts()` | Day-ahead consumption / wind / solar forecasts. Auxiliary streams; not in the spot-pipeline features. |
-| [Nord Pool UMM](https://ummapi.nordpoolgroup.com) | `fetch_nuclear_outage_schedule()` | Planned nuclear outage schedule for forward-looking nuclear capacity; not in the spot-pipeline features today. |
+| [Nord Pool UMM](https://ummapi.nordpoolgroup.com) | `fetch_nuclear_outage_schedule()` | FI nuclear outage schedule (since v2.21.0 requested as nuclear messages of the last 400 days). Legacy duration model only; tested for the spot model and not used (see above). |
 
 ## Configuration
 
@@ -325,11 +353,16 @@ data:
 | Artifact | Produced by | Layers it carries |
 |---|---|---|
 | `data/seasonal_components_default.json` | `studies/build_weather_free_model.py` | L1 — weather-free FI components (day-type hour profile, day, week) plus neighbour and temperature components |
-| `data/spike_model_default.json` | `studies/build_weather_free_model.py` | L2 Ridge `ridge_coef`, L3 `ar1_phi`, L4 tails, `capacity_reference`, `nuclear`, `intraday_blend` |
+| `data/spike_model_default.json` | `studies/build_weather_free_model.py` | L2 Ridge `ridge_coef`, L3 `ar1_phi`, L4 tails, `capacity_reference`, `nuclear`, `intraday_blend`, `neighbour_wind` |
 
 `seasonal` and `spike` are one model since v2.20.0: requesting either refits both, from `data_store/`, on
 2023-01 onward (the 2021–2022 crisis years were measured to make it worse), and the result is validated before
-it is installed.
+it is installed. Since v2.21.0 it includes neighbour wind when `data_store/market_neighbour_weather.parquet` exists
+(`python src/data_store.py update` fetches it, no key needed); without that file the model is trained without
+neighbour wind, as v2.20.
+
+| Artifact | Produced by | Layers it carries |
+|---|---|---|
 | `data/solar_submodel_default.json` | `studies/v253_solar_submodel.py` | Clear-sky × cloudiness solar production sub-model (used by PV-aware path) |
 
 On completion the service fires the `spot_price_predictor_models_retrained` Home Assistant event so automations can react.
