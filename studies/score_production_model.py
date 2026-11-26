@@ -90,6 +90,9 @@ def main() -> None:
     ap.add_argument("--rows", type=Path, required=True,
                     help="per-hour rows parquet written by exp_weather_free_l1 --dump")
     ap.add_argument("--data-store", type=Path, default=REPO / "data_store")
+    ap.add_argument("--issued-weather", type=Path, default=None,
+                    help="fi_weather_issued.parquet: give each forecast hour the weather "
+                         "as issued ceil(lead_h / 24) days before the hour")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--prod-data-dir", type=Path, default=REPO / "tests" / "fixtures" / "v2_17_1",
                     help="artifacts of the production reference (default: v2.17.1)")
@@ -130,6 +133,26 @@ def main() -> None:
     # shipped-L1 residual, for the PROD_lag arm
     Yfi = fi - pipes["PROD"]._seasonal_fi(ts_all)
 
+    # weather as known at the origin, per lead day (issued forecasts)
+    base_w = {k: df[c].values for k, c in (("wind", "wind_speed_weighted"),
+                                           ("solar", "solar_irradiance_weighted"),
+                                           ("temp", "temperature_weighted"))}
+    iw = None
+    if args.issued_weather is not None:
+        I = pd.read_parquet(args.issued_weather)
+        I.index = pd.DatetimeIndex(I.index)
+        I = (I.tz_localize("UTC") if I.index.tz is None else I.tz_convert("UTC")).reindex(idx)
+        iw = {k: np.vstack([I[f"{c}_l{L}"].values for L in range(1, 8)])
+              for k, c in (("wind", "wind_speed_weighted"), ("solar", "solar_irradiance_weighted"),
+                           ("temp", "temperature_weighted"))}
+
+    def weather(name, hs, p0):
+        if iw is None:
+            return base_w[name][hs]
+        lead = np.clip(np.ceil((hs - p0) / 24.0).astype(int), 1, 7)
+        v = iw[name][lead - 1, hs]
+        return np.where(np.isfinite(v), v, base_w[name][hs])
+
     preds = {a: np.full(len(R), np.nan) for a in arms}
     praw = {a: np.full(len(R), np.nan) for a in arms}
     prev = {a: None for a in arms}
@@ -159,9 +182,9 @@ def main() -> None:
                     p.update_with_actuals(pr[m], fi[ph][m], timestamps=ts_all[ph][m])
             out = p.compute_forecast(
                 timestamps=tsh,
-                wind=df["wind_speed_weighted"].values[hs],
-                solar=df["solar_irradiance_weighted"].values[hs],
-                temp=df["temperature_weighted"].values[hs],
+                wind=weather("wind", hs, p0),
+                solar=weather("solar", hs, p0),
+                temp=weather("temp", hs, p0),
                 recent_fi_residuals={"lag168": lag_real if a == "PROD_lag"
                                      else np.zeros(len(hs))},
                 neighbour_prices_lag168=nb,

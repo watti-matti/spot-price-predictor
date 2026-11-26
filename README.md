@@ -26,7 +26,7 @@
 - **v2.20.3** — **the forecast is no longer replaced by the published price.** v2.20.2 showed published hours as the published price in the forecast fields, which hid the model's errors exactly where they become visible. The forecast fields now always hold the forecast **as issued before publication** (`forecast_origin: "issued"`), and the published price comes in separate `published_*` fields, so the genuine forecast and the real price can be compared side by side.
 - **v2.20.2** — **no more blending between the model and published prices.** Hours whose day-ahead price is published now show that price (`price_source: "published"`); the model forecast starts after the last published hour. The AR momentum term is anchored on that hour instead of being smeared back over it, and DtACI and the lead-time verifier now learn only from forecasts made *before* a day's prices were known. Previously they scored forecasts already pulled toward the answer, so the day-ahead intervals were too narrow. Expect wider, honest DtACI bands for 1–3 weeks after upgrading.
 - **v2.20.1** — `Spot Electricity Price` and `Spot Electricity Selling Price` now update as soon as the Nordpool sensor changes. They were written only on the 6-hourly coordinator refresh, so tomorrow's prices (published ~14:00–14:30) and the hourly or 15-minute price changes showed up hours late. No model change.
-- **v2.20.0** — **new forecast model, about 12 % more accurate out-of-sample.** The seasonal baseline no longer carries weather or nuclear outages, weekends and holidays get their own intraday profile (the workday morning peak no longer appears on Saturdays), the daily shape deepens on expensive days, wind and solar scale with installed capacity, and nuclear service breaks raise the forecast when the market is tight. Against v2.19.0 on the months after the new model's training data: MAE 24.61 → 21.63 EUR/MWh, every lead day better, the top-decile price hours 78.8 → 59.2. The bias corrector and fan chart cold-start once (new model fingerprint). A Fingrid API key is recommended: without it, the capacity terms use the model's train-time values and the nuclear term stays off. See [docs/RELEASE_NOTES_v2.20.0.md](docs/RELEASE_NOTES_v2.20.0.md).
+- **v2.20.0** — **new forecast model, about 6 % more accurate out-of-sample** (corrected: the 12 % first reported was scored with short-range weather at every lead; see *Empirical accuracy* below). The seasonal baseline no longer carries weather or nuclear outages, weekends and holidays get their own intraday profile (the workday morning peak no longer appears on Saturdays), the daily shape deepens on expensive days, wind and solar scale with installed capacity, and nuclear service breaks raise the forecast when the market is tight. Against v2.19.0 on the months after the new model's training data: MAE 30.73 → 28.85 EUR/MWh with the weather as issued (not statistically significant), better up to 5 days ahead and slightly worse at 6–7 days, the top-decile price hours 87.9 → 79.5. The bias corrector and fan chart cold-start once (new model fingerprint). A Fingrid API key is recommended: without it, the capacity terms use the model's train-time values and the nuclear term stays off. See [docs/RELEASE_NOTES_v2.20.0.md](docs/RELEASE_NOTES_v2.20.0.md).
 
 - **v2.19.0** — new home: the project continues at [watti-matti/spot-price-predictor](https://github.com/watti-matti/spot-price-predictor); `HA-spot-price-predictor` is no longer maintained. The forecast is unchanged and the integration domain stays `spot_price_predictor`, so settings and entity IDs carry over. **Moving from the old repository:** in HACS, remove `HA-spot-price-predictor`, add `https://github.com/watti-matti/spot-price-predictor` as a custom repository (type *Integration*), download, and restart Home Assistant.
 - **v2.18.1** — `consumption_entity` smoothing had never worked: it queried the recorder synchronously on the event loop, once per forecast hour, and a bare `except` swallowed HA's blocking-call `RuntimeError` (145–170 logged tracebacks every update) while baseload silently fell back to `annual_consumption_kwh`. The value is now resolved once per update on the recorder executor, failures are logged and retried at most hourly, and the 23-hour cache is keyed on the real clock instead of forecast-hour timestamps. **If `consumption_entity` is set, baseload now follows that sensor.**
@@ -161,18 +161,26 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 | `confidence_band` | dict `{p5: [...], p95: [...]}` | L4 fan-chart bands per hour, in EUR/kWh. Risk-aware consumers can use these directly. |
 | `last_updated` | ISO timestamp | Coordinator cycle that produced this forecast. |
 
-**Empirical accuracy, v2.20.0.** The real `Pipeline` with artifacts trained on 2023-01 … 2026-07-15, replayed
-on the months after that (2026-07-16 … 2026-11-02, 114 daily forecasts of 170 h), against v2.19.0 on the same
-rows ([`studies/score_production_model.py`](studies/score_production_model.py)):
+**Empirical accuracy, v2.20 — scored with weather as it was actually issued.** The real `Pipeline`, called as
+the coordinator calls it, with each forecast hour given the weather forecast issued `ceil(lead / 24)` days before
+it (Open-Meteo previous runs, [`studies/score_production_model.py`](studies/score_production_model.py)
+`--issued-weather`). Real Fingrid data. Results: `studies/results/score_production_model_issued_weather.json`.
 
-| model | MAE | top-decile hours | forecasts in the 0–20 EUR/MWh band |
-|---|--:|--:|--:|
-| v2.19.0 | 24.61 EUR/MWh | 78.8 | 8.83 |
-| **v2.20.0** | **21.63 EUR/MWh** | **59.2** | **7.74** |
+| window | v2.19.0 | v2.20.x | gain | DM t |
+|---|--:|--:|--:|--:|
+| 2024-07 … 2026-11 (874 forecasts; v2.19 largely in-sample) | 29.06 | **27.13** | +6.6 % | +3.79 |
+| 2026-07-16 … 2026-11-25 (136 forecasts; out-of-sample for both) | 30.73 | **28.85** | +6.1 % | +1.47 |
 
-Over the longer 2024-07 … 2026-11 window, where v2.19.0 is largely in-sample, the monthly-refit equivalent is
-+9.6 % (DM t +4.54) and better at every lead day. The shipped artifacts are then refitted on everything to
-2026-11-02. The history below is for v2.18/v2.19.
+MAE by lead day (hours 1–24, 25–48, … 145–168 ahead), out-of-sample window: v2.19 22.4 / 28.0 / 30.5 / 31.9 /
+33.0 / 33.1 / 34.7; v2.20 20.1 / 24.1 / 26.7 / 29.1 / 31.3 / 32.9 / 35.9. Top-decile price hours: 87.9 → 79.5.
+
+> **Correction.** The v2.20.0 release notes reported +12.1 % out-of-sample (21.63 vs 24.61) and "better at every
+> lead day". Those figures used the stored weather, which is a *short-range* forecast for every hour, so D+7 was
+> scored with D+1-quality wind. Scored with the weather that was really available at forecast time, the
+> out-of-sample gain is **+6.1 % and not statistically significant** (t +1.47), and v2.20 is **not** better at
+> D+6–D+7 out-of-sample. Wind forecast error at the Finnish sites grows from 0.4 m/s at D+1 to 1.9 m/s at D+7.
+
+The history below is for v2.18/v2.19 and used the short-range weather; it is optimistic for D+2 onwards.
 
 **Empirical accuracy, v2.18–v2.19.** Replaying the deployed pipeline against the data store over 2023-01 → 2026-07 (30 989 hours, mean realised price **50.5 EUR/MWh**), producer [`studies/bias_corrector_warmup_study.py`](studies/bias_corrector_warmup_study.py):
 

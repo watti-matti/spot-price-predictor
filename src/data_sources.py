@@ -307,6 +307,103 @@ def fetch_weather(
 
 
 # ---------------------------------------------------------------------------
+# Weather as ISSUED N days before (for honest lead-dependent evaluation)
+# ---------------------------------------------------------------------------
+
+#: Open-Meteo previous-runs API: `<var>_previous_dayN` is the forecast for
+#: that hour as issued N days earlier. Coverage starts 2024-03-07.
+PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
+PREVIOUS_RUNS_START = "2024-03-07"
+ISSUED_LEADS = tuple(range(1, 8))
+
+
+def fetch_weather_issued(
+    config: dict[str, Any],
+    start_date: str,
+    end_date: str,
+    cache_dir: str | Path | None = None,
+    leads: tuple[int, ...] = ISSUED_LEADS,
+    chunk_days: int = 92,
+) -> pd.DataFrame:
+    """Capacity-weighted weather as issued `lead` days before each hour.
+
+    Columns are `wind_speed_weighted_l{N}`, `solar_irradiance_weighted_l{N}`
+    and `temperature_weighted_l{N}` for N in `leads`, weighted exactly like
+    `fetch_weather`. A forecast made at an origin for an hour h hours ahead
+    should use lead N = ceil(h / 24): that run was issued at least h hours
+    before the hour, so it was available at the origin.
+
+    Issued forecasts never change, so a per-location parquet cache in
+    `cache_dir` is extended only by the days it does not yet hold.
+    """
+    ws = config["weather_source"]
+    variables = ws.get("variables", {})
+    names = {"wind": variables.get("wind", "wind_speed_120m"),
+             "solar": variables.get("solar", "global_tilted_irradiance_instant"),
+             "temp": variables.get("temperature", "temperature_2m")}
+    tilt = ws.get("solar_tilt_deg", 45)
+    start_date = max(start_date, PREVIOUS_RUNS_START)
+    cols = [f"{v}_previous_day{n}" for v in names.values() for n in leads]
+    out = {}
+    weights = {"wind": 0.0, "solar": 0.0, "temp": 0.0}
+    for loc in ws["locations"]:
+        cache_file = (Path(cache_dir) / f"wxi_{_cache_key(loc['name'], {'lat': loc['lat'], 'lon': loc['lon'], 'cols': cols, 'tilt': tilt})}.parquet"
+                      if cache_dir else None)
+        cached = None
+        if cache_file is not None and cache_file.exists():
+            try:
+                cached = pd.read_parquet(cache_file)
+            except Exception:
+                cached = None
+        s = start_date if cached is None else _shift_day(cached.index.max().strftime("%Y-%m-%d"), 1)
+        parts = [] if cached is None else [cached]
+        cur = pd.Timestamp(s)
+        last = pd.Timestamp(end_date)
+        while cur <= last:
+            e = min(cur + pd.Timedelta(days=chunk_days - 1), last)
+            params = {"latitude": loc["lat"], "longitude": loc["lon"], "tilt": tilt,
+                      "hourly": ",".join(cols), "wind_speed_unit": "ms", "timezone": "UTC",
+                      "start_date": cur.strftime("%Y-%m-%d"), "end_date": e.strftime("%Y-%m-%d")}
+            try:
+                r = requests.get(PREVIOUS_RUNS_URL, params=params, timeout=120)
+                r.raise_for_status()
+                h = r.json().get("hourly", {})
+                part = pd.DataFrame({c: h.get(c) for c in cols},
+                                    index=pd.to_datetime(h.get("time"), utc=True))
+                parts.append(part)
+            except Exception as err:
+                logger.warning("  issued weather %s %s..%s failed: %s", loc["name"],
+                               cur.date(), e.date(), type(err).__name__)
+            cur = e + pd.Timedelta(days=1)
+            time.sleep(0.2)
+        if not parts:
+            continue
+        loc_df = pd.concat(parts)
+        loc_df = loc_df[~loc_df.index.duplicated(keep="last")].sort_index()
+        if cache_file is not None:
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            loc_df.to_parquet(cache_file)
+        loc_df = loc_df[(loc_df.index >= pd.Timestamp(start_date, tz="UTC"))
+                        & (loc_df.index < pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1))]
+        for kind, var in names.items():
+            w = float(loc.get(f"{kind}_weight", 0))
+            if w <= 0:
+                continue
+            weights[kind] += w
+            for n in leads:
+                key = (kind, n)
+                v = loc_df[f"{var}_previous_day{n}"].astype(float) * w
+                out[key] = v if key not in out else out[key].add(v, fill_value=np.nan)
+    if not out:
+        raise RuntimeError("No issued weather fetched from any location")
+    label = {"wind": "wind_speed_weighted", "solar": "solar_irradiance_weighted",
+             "temp": "temperature_weighted"}
+    df = pd.DataFrame({f"{label[k]}_l{n}": s / weights[k] for (k, n), s in out.items()})
+    df.index.name = "time_utc"
+    return df.sort_index()
+
+
+# ---------------------------------------------------------------------------
 # Cross-border: Neighboring zone prices (optional)
 # ---------------------------------------------------------------------------
 
