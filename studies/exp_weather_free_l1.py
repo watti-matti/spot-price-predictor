@@ -172,7 +172,28 @@ FITS = {
     "WN+gate_cap_s9_dtl_lvldt": ("WN", "gate", True, 9),
     "WN+gate_cap_s9_dtl_b2":    ("WN", "gate", True, 9),
     "WN+gate_cap_s9_dtl_b3":    ("WN", "gate", True, 9),
+    # known neighbour price level (latest published day), optionally x calm wind
+    "WN+gate_cap_s9_dtl_b3_nl":  ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3_nlc": ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3_nco": ("WN", "gate", True, 9),
+    # ORACLE upper bound ONLY (never shippable): SE1/SE3/EE level x calm, with
+    # a fraction of the neighbour surprise removed using ACTUAL target-day
+    # prices. q = share of the persistence error removed (0 = realistic).
+    "NB_q000": ("WN", "gate", True, 9),
+    "NB_ORACLE_q050": ("WN", "gate", True, 9),
+    "NB_ORACLE_q100": ("WN", "gate", True, 9),
 }
+NEIGH_ORACLE_Q = {"NB_q000": 0.0, "NB_ORACLE_q050": 0.5, "NB_ORACLE_q100": 1.0}
+# Extra L2 columns: the neighbours' price level as KNOWN at forecast time.
+# For a target hour on local day d the model uses the mean SE3 / EE price
+# of day d-1 if that day is published at the origin, else of the latest
+# published day (held). Training uses day d-1, the day-ahead relationship.
+#   lvl      SE3 and EE level (centred on the training mean)
+#   lvlcalm  the same, plus each level x calm wind (FI couples when calm)
+#   calm     ONLY level x calm wind: no effect on windy hours (FI decoupled)
+NEIGH_NOW = {"WN+gate_cap_s9_dtl_b3_nl": "lvl", "WN+gate_cap_s9_dtl_b3_nlc": "lvlcalm",
+             "WN+gate_cap_s9_dtl_b3_nco": "calm",
+             "NB_q000": "lvlcalm3", "NB_ORACLE_q050": "lvlcalm3", "NB_ORACLE_q100": "lvlcalm3"}
 # Intraday profile per fit (default "utc" = SPP's single UTC P_hour).
 #   hl   one profile on LOCAL (Europe/Helsinki) hour: isolates DST
 #   dtu  one profile per day type (workday / Saturday / Sunday+holiday), UTC hour
@@ -180,7 +201,10 @@ FITS = {
 HOURLY = {"RAW_dtl": "dtl", "WN+gate_cap_s9_hl": "hl",
           "WN+gate_cap_s9_dtu": "dtu", "WN+gate_cap_s9_dtl": "dtl",
           "WN+gate_cap_s9_dtl_lvl": "dtl", "WN+gate_cap_s9_dtl_lvldt": "dtl",
-          "WN+gate_cap_s9_dtl_b2": "dtl", "WN+gate_cap_s9_dtl_b3": "dtl"}
+          "WN+gate_cap_s9_dtl_b2": "dtl", "WN+gate_cap_s9_dtl_b3": "dtl",
+          "WN+gate_cap_s9_dtl_b3_nl": "dtl", "WN+gate_cap_s9_dtl_b3_nlc": "dtl",
+          "WN+gate_cap_s9_dtl_b3_nco": "dtl",
+          "NB_q000": "dtl", "NB_ORACLE_q050": "dtl", "NB_ORACLE_q100": "dtl"}
 # Level-scaled intraday profile (second stage, on top of the finished model):
 #   price += beta * s(t) * (l(t) - l_bar) / l_bar
 # s = the day-type profile with its daily mean removed, l = the local-day
@@ -193,7 +217,12 @@ LEVEL = {"WN+gate_cap_s9_dtl_lvl": "one", "WN+gate_cap_s9_dtl_lvldt": "dt"}
 #   price = p_full - s(t) + sum_k w_k(l) * prof_k[day type, local hour]
 # Each anchor profile has its daily mean removed, so only the SHAPE moves.
 BLEND = {"WN+gate_cap_s9_dtl_b2": (20.0, 80.0),
-         "WN+gate_cap_s9_dtl_b3": (10.0, 45.0, 100.0)}
+         "WN+gate_cap_s9_dtl_b3": (10.0, 45.0, 100.0),
+         "WN+gate_cap_s9_dtl_b3_nl": (10.0, 45.0, 100.0),
+         "WN+gate_cap_s9_dtl_b3_nlc": (10.0, 45.0, 100.0),
+         "WN+gate_cap_s9_dtl_b3_nco": (10.0, 45.0, 100.0),
+         "NB_q000": (10.0, 45.0, 100.0), "NB_ORACLE_q050": (10.0, 45.0, 100.0),
+         "NB_ORACLE_q100": (10.0, 45.0, 100.0)}
 BLEND_RIDGE = 10.0
 HOLIDAYS = build_holiday_set(2021, 2028)
 # Modulators multiplying the deficit. All are known at the origin: the
@@ -520,6 +549,18 @@ def main() -> None:
     nuc_level_v = nuc_level.values
 
     day_code_all = pd.factorize(idx.tz_convert("Europe/Helsinki").strftime("%Y-%m-%d"))[0]
+    # known neighbour level: daily means per local day, indexed by day code
+    day_ord = day_code_all
+    nn_day = {}
+    for z in ("se1", "se3", "ee"):
+        v = df[z].values
+        okz = np.isfinite(v)
+        sums = np.bincount(day_ord[okz], weights=v[okz], minlength=day_ord.max() + 1)
+        cnts = np.bincount(day_ord[okz], minlength=day_ord.max() + 1)
+        dm = np.where(cnts >= 20, sums / np.maximum(cnts, 1), np.nan)
+        nn_day[z] = dm
+    nn_train = {z: np.r_[np.nan, nn_day[z]][day_ord] for z in nn_day}   # day d-1
+    nn_actual = {z: nn_day[z][day_ord] for z in nn_day}                  # day d: ORACLE only
 
     base_ok = (np.isfinite(fi) & np.isfinite(rho) & np.isfinite(seff)
                & np.isfinite(Yt) & np.isfinite(deficit)
@@ -553,6 +594,7 @@ def main() -> None:
     praw = {v: [] for v in vname}
     fitlog = {f: [] for f in FITS}
     last_fit = {}
+    NBF = {}                             # fit -> (number of base columns, extra-column builder)
     LV = {}                              # level-scaling stage per fit
 
     months = pd.date_range(EVAL_START, idx[-1] - pd.Timedelta(hours=HORIZON),
@@ -589,7 +631,26 @@ def main() -> None:
             comp = fit_l1(fi[tr], ts[tr], smooth, hourly)
             seas = seas_part(ts, comp)
             k_nuc = len(NUC_FORMS[nucterm]) if nucterm else 0
-            lo = {NB + j: 0.0 for j in range(k_nuc)}   # a deficit cannot lower the price
+            nn_mode = NEIGH_NOW.get(f)
+            nn_q = NEIGH_ORACLE_Q.get(f, 0.0)
+            nn_fit = ({z: nn_train[z] + nn_q * (nn_actual[z] - nn_train[z]) for z in nn_train}
+                      if nn_q > 0 else nn_train)
+            nn_c = ({z: float(np.nanmean(nn_fit[z][tr])) for z in nn_fit}
+                    if nn_mode else None)
+
+            def nn_cols(lvl_by_zone, calm_h, nn_mode=nn_mode, nn_c=nn_c):
+                if not nn_mode:
+                    return []
+                zones = ("se1", "se3", "ee") if nn_mode == "lvlcalm3" else ("se3", "ee")
+                cols = [np.nan_to_num(lvl_by_zone[z] - nn_c[z]) for z in zones]
+                if nn_mode in ("lvlcalm", "lvlcalm3"):
+                    cols += [c * calm_h for c in list(cols)]
+                elif nn_mode == "calm":
+                    cols = [c * calm_h for c in cols]
+                return cols
+
+            nb_f = NB + {None: 0, "lvl": 2, "calm": 2, "lvlcalm": 4, "lvlcalm3": 6}[nn_mode]
+            lo = {nb_f + j: 0.0 for j in range(k_nuc)}   # a deficit cannot lower the price
             hi = {I_WIND: 0.0, I_SOLAR: 0.0}
             g_tr = np.zeros(n)                          # gate, refined below
 
@@ -597,7 +658,8 @@ def main() -> None:
                 Y = fi - seas
                 Xb = np.column_stack([
                     np.ones(n), np.nan_to_num(lag(Y, 168)), is_wd,
-                    Yw[capw], Ys[capw], Yt, Yz["se1"], Yz["se3"], Yz["ee"], is_hol])
+                    Yw[capw], Ys[capw], Yt, Yz["se1"], Yz["se3"], Yz["ee"], is_hol]
+                    + nn_cols(nn_fit, calm))
                 ok = tr & np.isfinite(Xb).all(1) & np.isfinite(Y)
                 if nucterm and "gate" in NUC_FORMS[nucterm]:
                     # fixed point: the gate is the model's own pre-nuclear level
@@ -607,7 +669,7 @@ def main() -> None:
                     mods = {"one": 1.0, "hdd": hdd, "calm": calm, "gate": g_tr}
                     X = np.column_stack([Xb] + nuc_columns(nucterm, deficit, mods))
                     cf = bounded_ridge(X[ok], Y[ok], ALPHA, lo=lo, hi=hi)
-                    g_tr = gate(pf.apply_floor(seas + Xb @ cf[:NB]))
+                    g_tr = gate(pf.apply_floor(seas + Xb @ cf[:nb_f]))
                 return cf, X, g_tr
 
             iters, delta = 0, 0.0
@@ -619,7 +681,7 @@ def main() -> None:
                 if "W" in target:
                     adj += cf[I_WIND] * X[:, I_WIND] + cf[I_SOLAR] * X[:, I_SOLAR] + cf[I_TEMP] * Yt
                 if "N" in target:
-                    adj += X[:, NB:] @ cf[NB:]
+                    adj += X[:, nb_f:] @ cf[nb_f:]
                 comp = fit_l1((fi - adj)[tr], ts[tr], smooth, hourly)
                 seas_new = seas_part(ts, comp)
                 delta = float(np.nanmax(np.abs(seas_new - seas)))
@@ -629,8 +691,15 @@ def main() -> None:
             if target != "RAW":
                 # final L2 on the final L1, so seas + X @ cf rebuilds the price
                 cf, X, g_tr = fit_l2(seas, g_tr)
-            names = FEATS + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else [])
+            names = (FEATS + ({"lvl": ["nn_se3", "nn_ee"],
+                               "lvlcalm": ["nn_se3", "nn_ee", "nn_se3*calm", "nn_ee*calm"],
+                              "calm": ["nn_se3*calm", "nn_ee*calm"],
+                              "lvlcalm3": ["nn_se1", "nn_se3", "nn_ee", "nn_se1*calm",
+                                           "nn_se3*calm", "nn_ee*calm"]}
+                              .get(NEIGH_NOW.get(f), []))
+                     + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else []))
             models[f] = (comp, seas, cf)
+            NBF[f] = (nb_f, nn_cols, nn_q)
             if f in ar_fits:
                 eta = fi - pf.apply_floor(seas + X @ cf)
                 e0, e1 = eta[:-1], eta[1:]
@@ -668,7 +737,7 @@ def main() -> None:
                               "ar_phi": phi_fit.get(f),
                               "blend_amplitude": ({str(a): [float(np.ptp(LV[f][0][k, d])) for d in range(3)]
                                                    for k, a in enumerate(BLEND[f])} if f in BLEND else None)})
-            last_fit[f] = (comp, cf, tr.copy(), X)
+            last_fit[f] = (comp, cf, tr.copy(), X, nb_f)
 
         # ── score every origin in the month ──────────────────────
         for p0 in o_pos:
@@ -699,18 +768,24 @@ def main() -> None:
                     yw, ys = Yw[False][hh], Ys[False][hh]
                 pub = hh - 168 <= p0 + PUBLISHED_AHEAD_H
                 lagv = np.where(pub, np.nan_to_num((fi - seas)[hh - 168]), 0.0)
+                nb_f, nn_cols_f, nn_q = NBF[f]
+                src = np.minimum(day_ord[hh] - 1, day_ord[p0])   # latest published day
+                known = {z: nn_day[z][np.maximum(src, 0)] for z in nn_day}
+                if nn_q > 0:   # ORACLE upper bound only: uses ACTUAL target-day prices
+                    known = {z: known[z] + nn_q * (nn_day[z][day_ord[hh]] - known[z]) for z in known}
                 Xb = np.column_stack([np.ones(len(hh)), lagv, is_wd[hh], yw, ys,
                                       Yt[hh], Yz["se1"][hh], Yz["se3"][hh],
-                                      Yz["ee"][hh], is_hol[hh]])
+                                      Yz["ee"][hh], is_hol[hh]]
+                                     + nn_cols_f(known, calm[hh]))
                 nucterm = FITS[f][1]
                 d_in = {"O": np.clip(nref_v[p0] - nuc_level_v[hh], 0, None) / 1000,
                         "P": np.full(len(hh), deficit_trail[p0 - 1]),
                         "Z": np.zeros(len(hh)), "-": np.zeros(len(hh))}[k]
-                pre = seas[hh] + Xb @ cf[:NB]
+                pre = seas[hh] + Xb @ cf[:nb_f]
                 mods = {"one": 1.0, "hdd": hdd[hh], "calm": calm[hh],
                         "gate": gate(pf.apply_floor(pre))}
                 cols = nuc_columns(nucterm, d_in, mods)
-                raw = pf.apply_floor(pre + (np.column_stack(cols) @ cf[NB:] if cols else 0.0))
+                raw = pf.apply_floor(pre + (np.column_stack(cols) @ cf[nb_f:] if cols else 0.0))
                 if f in LEVEL or f in BLEND:
                     s_h, dt_h = shape_part(ts[hh], comp)
                     codes = pd.factorize(day_code_all[hh])[0]
@@ -830,13 +905,13 @@ def main() -> None:
         }
 
     # replication of the annual curve on the last training set, disjoint years
-    for f, (comp, cf, tr, Xf) in last_fit.items():
+    for f, (comp, cf, tr, Xf, nb_f) in last_fit.items():
         target, nucterm, capw, smooth = FITS[f]
         adj = np.zeros(n)
         if "W" in target:
             adj += cf[I_WIND] * Xf[:, I_WIND] + cf[I_SOLAR] * Xf[:, I_SOLAR] + cf[I_TEMP] * Yt
         if "N" in target:
-            adj += Xf[:, NB:] @ cf[NB:]
+            adj += Xf[:, nb_f:] @ cf[nb_f:]
         y = fi - adj
         A = tr & np.isin(yr, [2023, 2025])
         B = tr & np.isin(yr, [2024, 2026])
