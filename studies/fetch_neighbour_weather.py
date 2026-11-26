@@ -1,9 +1,7 @@
 """Issued weather (Open-Meteo previous runs, leads 1-7 days) at wind sites in
 the coupled areas, for the Step-1 added-value test.
 
-Areas and site weights (approximate wind clusters; area weights follow the
-ENTSO-E A68 2026 installed wind, SE1 2.3 / SE2 6.3 / SE3 3.5 / SE4 2.1 GW):
-  se_north  SE1 + SE2      se_south  SE3 + SE4      ee  Estonia
+Sites: src/neighbour_sites.py.
 
 usage: python studies/fetch_neighbour_weather.py [--out data_store] [--cache DIR]
        python studies/fetch_neighbour_weather.py --analysis --start 2022-12-01
@@ -23,28 +21,7 @@ sys.path.insert(0, str(REPO))
 from src.data_sources import fetch_weather, fetch_weather_issued   # noqa: E402
 
 
-def site(name, lat, lon, w):
-    return {"name": name, "lat": lat, "lon": lon, "wind_weight": w,
-            "solar_weight": w, "temp_weight": w}
-
-
-AREAS = {
-    "se_north": [site("SE1 Markbygden / Pitea", 65.45, 20.75, 0.18),
-                 site("SE1 Norrbotten inland", 66.10, 21.60, 0.09),
-                 site("SE2 Vasterbotten inland", 64.55, 18.60, 0.30),
-                 site("SE2 Jamtland", 63.20, 14.90, 0.25),
-                 site("SE2 Vasternorrland", 62.80, 17.20, 0.18)],
-    "se_south": [site("SE3 Vanern", 58.90, 13.30, 0.22),
-                 site("SE3 Dalarna", 60.60, 15.00, 0.16),
-                 site("SE3 Ostergotland", 58.40, 15.60, 0.12),
-                 site("SE3 Gotland", 57.50, 18.50, 0.12),
-                 site("SE4 Skane", 55.80, 13.50, 0.20),
-                 site("SE4 Kalmar", 56.70, 16.20, 0.10),
-                 site("SE4 Blekinge", 56.20, 15.20, 0.08)],
-    "ee": [site("EE Paldiski", 59.30, 24.00, 0.35),
-           site("EE Laane", 58.90, 23.60, 0.35),
-           site("EE Hiiumaa / Parnu", 58.60, 23.30, 0.30)],
-}
+from src.neighbour_sites import AREAS   # noqa: E402  (one site list)
 
 
 def main() -> None:

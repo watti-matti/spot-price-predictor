@@ -11,6 +11,7 @@ Layout (under ``data_store/``):
     fi_prices.parquet          spot price (Sahkotin)
     fi_weather.parquet         capacity-weighted wind/solar/temp (Open-Meteo)
     fi_neighbor_prices.parquet SE1/SE3/EE (elpriset / Elering)
+    market_neighbour_weather.parquet  wind/temp at the SE/EE wind sites (v2.21)
     fi_grid_data.parquet       Fingrid: nuclear, consumption, wind, solar,
                                solar_capacity (dataset 267)
     manifest.json              per-source coverage + hashes + snapshot_id
@@ -53,6 +54,8 @@ SOURCES: dict[str, tuple[str, str]] = {
     "weather":  ("fi_weather.parquet",         "Open-Meteo historical-forecast (7 FI sites, weighted)"),
     "neighbor": ("fi_neighbor_prices.parquet", "elprisetjustnu SE1/SE3 + Elering EE"),
     "grid":     ("fi_grid_data.parquet",       "Fingrid 188/165/246/247/267"),
+    "neighbour_weather": ("market_neighbour_weather.parquet",
+                          "Open-Meteo historical-forecast (15 SE/EE wind sites, per area)"),
 }
 
 
@@ -123,6 +126,11 @@ def _fetch(name: str, config: dict, s: datetime, e: datetime) -> pd.DataFrame | 
         return _as_frame(fetch_neighbor_prices(config, s, e))
     if name == "grid":
         return _as_frame(fetch_grid_data(config, s, e))
+    if name == "neighbour_weather":
+        from src.neighbour_sites import fetch_analysis
+        return _as_frame(fetch_analysis(
+            config, s.strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d"),
+            cache_dir=STORE / ".weather_cache"))
     return None
 
 

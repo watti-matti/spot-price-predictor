@@ -16,7 +16,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from .test_v2_20_model import FEATS, _forecast, _ts, _write_v220
+import copy
+
+from .test_v2_20_model import FEATS, _forecast, _retrain, _shipped, _ts, _write_v220
 from .test_openmeteo_time_alignment import _FakeSession, api_client_mod  # noqa: F401
 from .test_pipeline import pipeline_mod
 
@@ -104,3 +106,37 @@ def test_fetch_rejects_a_short_response(api_client_mod):  # noqa: F811
     session = _FakeSession([{"hourly": {"time": []}}])
     with pytest.raises(api_client_mod.ApiClientError):
         asyncio.run(api_client_mod.SpotPriceApiClient(session).fetch_neighbour_wind(areas))
+
+
+def test_shipped_model_carries_neighbour_wind_and_passes_the_gate():
+    seasonal, spike = _shipped()
+    assert spike["version"].startswith("v2.21.0")
+    assert set(spike["neighbour_wind"]["areas"]) == set(AREAS)
+    assert sum(len(v) for v in spike["neighbour_wind"]["areas"].values()) == 15
+    assert all(f in spike["ridge_features"] for f in NW)
+    _retrain()._validate_model(seasonal, spike)
+
+
+@pytest.mark.parametrize("breakage", ["positive", "no_phys", "no_block", "no_sites"])
+def test_install_gate_rejects_broken_neighbour_wind(breakage):
+    seasonal, spike = copy.deepcopy(_shipped())
+    if breakage == "positive":
+        spike["ridge_coef"][spike["ridge_features"].index("Y_nw_ee_calm") + 1] = 1.0
+    elif breakage == "no_phys":
+        spike["physics_seasonal"].pop("nw_se_south")
+    elif breakage == "no_block":
+        spike.pop("neighbour_wind")
+    else:
+        spike["neighbour_wind"]["areas"]["ee"] = []
+    with pytest.raises(ValueError):
+        _retrain()._validate_model(seasonal, spike)
+
+
+def test_shipped_model_without_neighbour_wind_input_still_forecasts(tmp_path):
+    from .test_v2_20_model import SHIPPED
+    p = pipeline_mod.Pipeline(SHIPPED, tmp_path / "s")
+    ts = _ts(T0, 170)
+    a = _forecast(p, ts, wind=3.0)
+    b = _forecast(p, ts, wind=3.0, neighbour_wind=_nw(170, 12.0))
+    assert np.isfinite(a).all() and np.isfinite(b).all()
+    assert (b <= a + 1e-9).all() and (b < a - 1.0).any()   # more neighbour wind, calm FI: lower

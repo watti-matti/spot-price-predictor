@@ -216,7 +216,7 @@ def _shipped():
 
 def test_shipped_model_is_the_v2_20_model_and_passes_the_install_gate():
     seasonal, spike = _shipped()
-    assert spike["version"].startswith("v2.20.0")
+    assert spike["version"].startswith(("v2.20.0", "v2.21.0"))
     _retrain()._validate_model(seasonal, spike)
     assert spike["train_window"][0].startswith("2023-01-01")
 
