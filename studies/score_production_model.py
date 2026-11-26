@@ -93,6 +93,11 @@ def main() -> None:
     ap.add_argument("--issued-weather", type=Path, default=None,
                     help="fi_weather_issued.parquet: give each forecast hour the weather "
                          "as issued ceil(lead_h / 24) days before the hour")
+    ap.add_argument("--neighbour-weather", type=Path, default=None,
+                    help="directory with market_neighbour_weather[_issued].parquet, "
+                         "for candidates with a neighbour_wind block")
+    ap.add_argument("--oos-from", default=None, help="out-of-sample start (UTC date)")
+    ap.add_argument("--dump", action="store_true", help="also write the per-hour rows")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--prod-data-dir", type=Path, default=REPO / "tests" / "fixtures" / "v2_17_1",
                     help="artifacts of the production reference (default: v2.17.1)")
@@ -146,6 +151,33 @@ def main() -> None:
               for k, c in (("wind", "wind_speed_weighted"), ("solar", "solar_irradiance_weighted"),
                            ("temp", "temperature_weighted"))}
 
+    # neighbour wind: analysis + issued per lead, as for the FI weather
+    nwA = nwI = None
+    if args.neighbour_weather is not None:
+        def _utc(fr):
+            fr.index = pd.DatetimeIndex(fr.index)
+            return (fr.tz_localize("UTC") if fr.index.tz is None else fr.tz_convert("UTC")).reindex(idx)
+        nwA = _utc(pd.read_parquet(args.neighbour_weather / "market_neighbour_weather.parquet"))
+        fI = args.neighbour_weather / "market_neighbour_weather_issued.parquet"
+        nwI = _utc(pd.read_parquet(fI)) if (iw is not None and fI.exists()) else None
+
+    def neighbour_wind(areas, hs, p0):
+        if nwA is None or not areas:
+            return None
+        lead = np.clip(np.ceil((hs - p0) / 24.0).astype(int), 1, 7)
+        out = {}
+        for a in areas:
+            v = {}
+            for k, c in (("wind", "wind_speed_weighted"), ("temp", "temperature_weighted")):
+                base = nwA[f"{a}_{c}"].values[hs]
+                if nwI is not None:
+                    M = np.vstack([nwI[f"{a}_{c}_l{L}"].values for L in range(1, 8)])
+                    x = M[lead - 1, hs]
+                    base = np.where(np.isfinite(x), x, base)
+                v[k] = base
+            out[a] = v
+        return out
+
     def weather(name, hs, p0):
         if iw is None:
             return base_w[name][hs]
@@ -175,6 +207,8 @@ def main() -> None:
                          "solar_capacity_mw": float(df["solar_capacity_mw"].values[p0]),
                          "nuclear_deficit_gw": p.nuclear_deficit_gw(
                              float(nuc_max24[p0 - 1]), now=now)}
+                if p.neighbour_wind_areas:
+                    extra["neighbour_wind"] = neighbour_wind(p.neighbour_wind_areas, hs, p0)
             if prev[a] is not None:
                 ph, pr = prev[a]
                 m = (ph <= p0) & np.isfinite(fi[ph])
@@ -201,7 +235,8 @@ def main() -> None:
         R[a] = preds[a]
         R[a + "#raw"] = praw[a]
     R["ts"] = idx[R["t"].values]
-    oos = R["ts"] >= PROD_OOS_FROM
+    oos_from = pd.Timestamp(args.oos_from, tz="UTC") if args.oos_from else PROD_OOS_FROM
+    oos = R["ts"] >= oos_from
     cols = arms + compare
     p90 = float(np.nanpercentile(fi[(idx >= wfl1.TRAIN_FROM) & (idx < wfl1.EVAL_START)], 90))
 
@@ -227,7 +262,7 @@ def main() -> None:
         return res
 
     out = {"full": block(np.ones(len(R), bool), "full eval window (mostly in-sample for PROD)"),
-           "oos": block(oos.values, f"PROD out-of-sample: targets from {PROD_OOS_FROM.date()}"),
+           "oos": block(oos.values, f"out-of-sample: targets from {oos_from.date()}"),
            "notes": {"prod_artifact": pipes["PROD"]._spike_artifact.get("version"),
                      "prod_fingerprint": pipes["PROD"].model_fingerprint}}
     for k in ("full", "oos"):
@@ -243,6 +278,10 @@ def main() -> None:
     jp = args.out / "score_production_model.json"
     jp.write_text(json.dumps(out, indent=1))
     print(f"\nwrote {jp}")
+    if args.dump:
+        rp = args.out / "score_production_model_rows.parquet"
+        R[["t", "o", "lead", "act"] + cols].to_parquet(rp)
+        print(f"wrote {rp}")
 
 
 if __name__ == "__main__":

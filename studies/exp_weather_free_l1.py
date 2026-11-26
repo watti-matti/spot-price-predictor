@@ -182,7 +182,18 @@ FITS = {
     "NB_q000": ("WN", "gate", True, 9),
     "NB_ORACLE_q050": ("WN", "gate", True, 9),
     "NB_ORACLE_q100": ("WN", "gate", True, 9),
+    # Step 1: issued neighbour wind (SE north, SE south, EE) in L2
+    "WN+gate_cap_s9_dtl_b3_nw":  ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3_nwc": ("WN", "gate", True, 9),
 }
+# Neighbour wind in L2 (Step 1). Per area the turbine-curve wind proxy
+# (as for FI), deseasonalised like the FI wind. Training uses analysis
+# weather, scoring the weather as issued for the lead. Upper bound 0:
+# more neighbour wind can only lower the FI price.
+#   nw   one column per area
+#   nwc  plus each column x FI calm (neighbours set the price when FI is calm)
+NW_AREAS = ("se_north", "se_south", "ee")
+NEIGH_WIND = {"WN+gate_cap_s9_dtl_b3_nw": "nw", "WN+gate_cap_s9_dtl_b3_nwc": "nwc"}
 NEIGH_ORACLE_Q = {"NB_q000": 0.0, "NB_ORACLE_q050": 0.5, "NB_ORACLE_q100": 1.0}
 # Extra L2 columns: the neighbours' price level as KNOWN at forecast time.
 # For a target hour on local day d the model uses the mean SE3 / EE price
@@ -204,7 +215,8 @@ HOURLY = {"RAW_dtl": "dtl", "WN+gate_cap_s9_hl": "hl",
           "WN+gate_cap_s9_dtl_b2": "dtl", "WN+gate_cap_s9_dtl_b3": "dtl",
           "WN+gate_cap_s9_dtl_b3_nl": "dtl", "WN+gate_cap_s9_dtl_b3_nlc": "dtl",
           "WN+gate_cap_s9_dtl_b3_nco": "dtl",
-          "NB_q000": "dtl", "NB_ORACLE_q050": "dtl", "NB_ORACLE_q100": "dtl"}
+          "NB_q000": "dtl", "NB_ORACLE_q050": "dtl", "NB_ORACLE_q100": "dtl",
+          "WN+gate_cap_s9_dtl_b3_nw": "dtl", "WN+gate_cap_s9_dtl_b3_nwc": "dtl"}
 # Level-scaled intraday profile (second stage, on top of the finished model):
 #   price += beta * s(t) * (l(t) - l_bar) / l_bar
 # s = the day-type profile with its daily mean removed, l = the local-day
@@ -222,7 +234,9 @@ BLEND = {"WN+gate_cap_s9_dtl_b2": (20.0, 80.0),
          "WN+gate_cap_s9_dtl_b3_nlc": (10.0, 45.0, 100.0),
          "WN+gate_cap_s9_dtl_b3_nco": (10.0, 45.0, 100.0),
          "NB_q000": (10.0, 45.0, 100.0), "NB_ORACLE_q050": (10.0, 45.0, 100.0),
-         "NB_ORACLE_q100": (10.0, 45.0, 100.0)}
+         "NB_ORACLE_q100": (10.0, 45.0, 100.0),
+         "WN+gate_cap_s9_dtl_b3_nw": (10.0, 45.0, 100.0),
+         "WN+gate_cap_s9_dtl_b3_nwc": (10.0, 45.0, 100.0)}
 BLEND_RIDGE = 10.0
 HOLIDAYS = build_holiday_set(2021, 2028)
 # Modulators multiplying the deficit. All are known at the origin: the
@@ -482,6 +496,9 @@ def main() -> None:
                     help="fi_weather_issued.parquet: score each forecast hour with the "
                          "weather as ISSUED ceil(lead_h / 24) days before (training "
                          "keeps the analysis weather)")
+    ap.add_argument("--neighbour-weather", type=Path, default=None,
+                    help="directory with market_neighbour_weather[_issued].parquet "
+                         "(default: --data-store)")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--nuclear", choices=("sustained", "hourly"), default="sustained")
     ap.add_argument("--dump", action="store_true", help="also write per-hour rows")
@@ -552,6 +569,36 @@ def main() -> None:
             iw["calm"][L - 1] = 1.0 - 1 / (1 + np.exp(-(WL - 7.5) / 1.5))
         print(f"issued weather: {np.isfinite(iw['rho'][0]).mean():.0%} of hours have lead-1 values")
     wx_fallback = {"n": 0, "total": 0}
+
+    # neighbour wind: analysis for training, issued per lead for scoring
+    nw_base, nw_iw = {}, None
+    if any(f in NEIGH_WIND for f in FITS):
+        nwd = args.neighbour_weather or args.data_store
+
+        def _utc(fr):
+            fr.index = pd.DatetimeIndex(fr.index)
+            fr = fr.tz_localize("UTC") if fr.index.tz is None else fr.tz_convert("UTC")
+            return fr.reindex(idx)
+
+        def turbine(w, t):
+            return (1 / (1 + np.exp(-(w - 7.5) / 1.5))
+                    * (101325 / (287.05 * (t + 273.15))) / 1.225)
+
+        A = _utc(pd.read_parquet(nwd / "market_neighbour_weather.parquet"))
+        for a in NW_AREAS:
+            nw_base[a] = turbine(A[f"{a}_wind_speed_weighted"].values,
+                                 A[f"{a}_temperature_weighted"].values)
+        if iw is not None:
+            B = _utc(pd.read_parquet(nwd / "market_neighbour_weather_issued.parquet"))
+            nw_iw = {a: np.full((7, n), np.nan) for a in NW_AREAS}
+            for a in NW_AREAS:
+                for L in range(1, 8):
+                    nw_iw[a][L - 1] = turbine(B[f"{a}_wind_speed_weighted_l{L}"].values,
+                                              B[f"{a}_temperature_weighted_l{L}"].values)
+        print("neighbour wind: analysis "
+              + ", ".join(f"{a} {np.isfinite(nw_base[a]).mean():.0%}" for a in NW_AREAS)
+              + ("" if nw_iw is None else
+                 f"; issued lead-1 {np.isfinite(nw_iw['se_north'][0]).mean():.0%}"))
 
     # nuclear SERVICE BREAKS, not curtailment. Realised output also dips
     # when the price is low or negative (economic curtailment), so an
@@ -646,6 +693,8 @@ def main() -> None:
              "solar_cap": phys_seasonal(seff / 1000 * scap)}
         Yw = {False: rho - S["wind"], True: rho * wcap - S["wind_cap"]}
         Ys = {False: seff - S["solar"], True: seff / 1000 * scap - S["solar_cap"]}
+        S_nw = {a: phys_seasonal(np.nan_to_num(nw_base[a], nan=float(np.nanmean(nw_base[a]))))
+                for a in nw_base}
 
         origins = pd.date_range(m0 + pd.Timedelta(hours=ORIGIN_HOUR),
                                 m1 - pd.Timedelta(hours=1), freq="D", tz="UTC")
@@ -675,9 +724,22 @@ def main() -> None:
                     cols = [c * calm_h for c in cols]
                 return cols
 
-            nb_f = NB + {None: 0, "lvl": 2, "calm": 2, "lvlcalm": 4, "lvlcalm3": 6}[nn_mode]
+            nw_mode = NEIGH_WIND.get(f)
+
+            def nw_cols(rho_by_area, calm_h, hh, nw_mode=nw_mode):
+                if not nw_mode:
+                    return []
+                cols = [np.nan_to_num(rho_by_area[a] - S_nw[a][hh]) for a in NW_AREAS]
+                if nw_mode == "nwc":
+                    cols += [c * calm_h for c in list(cols)]
+                return cols
+
+            nb_nn = NB + {None: 0, "lvl": 2, "calm": 2, "lvlcalm": 4, "lvlcalm3": 6}[nn_mode]
+            k_nw = {None: 0, "nw": 3, "nwc": 6}[nw_mode]
+            nb_f = nb_nn + k_nw
             lo = {nb_f + j: 0.0 for j in range(k_nuc)}   # a deficit cannot lower the price
             hi = {I_WIND: 0.0, I_SOLAR: 0.0}
+            hi.update({nb_nn + j: 0.0 for j in range(k_nw)})   # neighbour wind lowers the price
             g_tr = np.zeros(n)                          # gate, refined below
 
             def fit_l2(seas, g_tr):
@@ -685,7 +747,7 @@ def main() -> None:
                 Xb = np.column_stack([
                     np.ones(n), np.nan_to_num(lag(Y, 168)), is_wd,
                     Yw[capw], Ys[capw], Yt, Yz["se1"], Yz["se3"], Yz["ee"], is_hol]
-                    + nn_cols(nn_fit, calm))
+                    + nn_cols(nn_fit, calm) + nw_cols(nw_base, calm, slice(None)))
                 ok = tr & np.isfinite(Xb).all(1) & np.isfinite(Y)
                 if nucterm and "gate" in NUC_FORMS[nucterm]:
                     # fixed point: the gate is the model's own pre-nuclear level
@@ -723,9 +785,12 @@ def main() -> None:
                               "lvlcalm3": ["nn_se1", "nn_se3", "nn_ee", "nn_se1*calm",
                                            "nn_se3*calm", "nn_ee*calm"]}
                               .get(NEIGH_NOW.get(f), []))
+                     + ({"nw": [f"nw_{a}" for a in NW_AREAS],
+                         "nwc": [f"nw_{a}" for a in NW_AREAS] + [f"nw_{a}*calm" for a in NW_AREAS]}
+                        .get(NEIGH_WIND.get(f), []))
                      + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else []))
             models[f] = (comp, seas, cf)
-            NBF[f] = (nb_f, nn_cols, nn_q)
+            NBF[f] = (nb_f, nn_cols, nn_q, nw_cols)
             if f in ar_fits:
                 eta = fi - pf.apply_floor(seas + X @ cf)
                 e0, e1 = eta[:-1], eta[1:]
@@ -795,6 +860,19 @@ def main() -> None:
                     wx_fallback["total"] += len(hh)
                 return np.where(miss, base_wx[name][hh], v)
 
+            def nw_at(hh):
+                """Neighbour wind at hh as issued at p0 (analysis if no issued value)."""
+                if not nw_base:
+                    return {}
+                if nw_iw is None:
+                    return {a: nw_base[a][hh] for a in NW_AREAS}
+                lead = np.clip(np.ceil((hh - p0) / 24.0).astype(int), 1, 7)
+                out = {}
+                for a in NW_AREAS:
+                    v = nw_iw[a][lead - 1, hh]
+                    out[a] = np.where(np.isfinite(v), v, nw_base[a][hh])
+                return out
+
             def predict(f, k, hh):
                 """Raw (floored, pre-corrector, pre-AR) forecast for hours hh."""
                 comp, seas, cf = models[f]
@@ -807,7 +885,7 @@ def main() -> None:
                     yw, ys = rho_h - S["wind"][hh], seff_h - S["solar"][hh]
                 pub = hh - 168 <= p0 + PUBLISHED_AHEAD_H
                 lagv = np.where(pub, np.nan_to_num((fi - seas)[hh - 168]), 0.0)
-                nb_f, nn_cols_f, nn_q = NBF[f]
+                nb_f, nn_cols_f, nn_q, nw_cols_f = NBF[f]
                 src = np.minimum(day_ord[hh] - 1, day_ord[p0])   # latest published day
                 known = {z: nn_day[z][np.maximum(src, 0)] for z in nn_day}
                 if nn_q > 0:   # ORACLE upper bound only: uses ACTUAL target-day prices
@@ -816,7 +894,8 @@ def main() -> None:
                 Xb = np.column_stack([np.ones(len(hh)), lagv, is_wd[hh], yw, ys,
                                       wx("Yt", hh), Yz["se1"][hh], Yz["se3"][hh],
                                       Yz["ee"][hh], is_hol[hh]]
-                                     + nn_cols_f(known, calm_h))
+                                     + nn_cols_f(known, calm_h)
+                                     + nw_cols_f(nw_at(hh), calm_h, hh))
                 nucterm = FITS[f][1]
                 d_in = {"O": np.clip(nref_v[p0] - nuc_level_v[hh], 0, None) / 1000,
                         "P": np.full(len(hh), deficit_trail[p0 - 1]),

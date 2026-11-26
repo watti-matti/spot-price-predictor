@@ -63,12 +63,16 @@ except Exception:
 _spec = importlib.util.spec_from_file_location("wfl1", REPO / "studies" / "exp_weather_free_l1.py")
 W = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(W)
+_spec = importlib.util.spec_from_file_location("fnw", REPO / "studies" / "fetch_neighbour_weather.py")
+_fnw = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_fnw)
 _spec = importlib.util.spec_from_file_location("pmf", REPO / "studies" / "peak_model_feasibility.py")
 _pmf = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_pmf)
 
 sd, pf = W.sd, W.pf
 VERSION = "v2.20.0/weather-free-daytype-blend"
+VERSION_NW = "v2.21.0/neighbour-wind"
 SMOOTH = 9
 HOURLY = "dtl"
 NUC_FORM = "gate"
@@ -84,8 +88,17 @@ def _snapshot_id(store: Path, idx, fi) -> str:
         return hashlib.sha256(f"{idx[0]}|{idx[-1]}|{np.nansum(fi):.3f}".encode()).hexdigest()[:16]
 
 
+def _turbine(w, t):
+    return (1 / (1 + np.exp(-(w - 7.5) / 1.5))
+            * (101325 / (287.05 * (t + 273.15))) / 1.225)
+
+
 def build(store: Path, train_from: str, train_to: str | None,
-          use_lag168: bool = False, log=print) -> tuple[dict, dict, dict]:
+          use_lag168: bool = False, neighbour_wind: Path | None = None,
+          log=print) -> tuple[dict, dict, dict]:
+    """`neighbour_wind`: a market_neighbour_weather.parquet (analysis
+    weather at the SE north / SE south / EE wind sites). With it, L2 gets
+    each area's wind proxy x FI calm (study arm WN+gate_cap_s9_dtl_b3_nwc)."""
     W.GATE_MID, W.GATE_WIDTH = GATE_MID, GATE_WIDTH
     df = W.load_frame(store)
     idx = df.index
@@ -137,18 +150,35 @@ def build(store: Path, train_from: str, train_to: str | None,
              "Y_se1_lag168", "Y_se3_lag168", "Y_ee_lag168", "is_holiday"]
     if use_lag168:
         feats = ["Y_fi_lag168"] + feats
+    # neighbour wind (Step 1): per area the turbine proxy, deseasonalised,
+    # alone and x FI calm; all <= 0
+    nw_cols, c_nw = {}, {}
+    if neighbour_wind is not None:
+        A = pd.read_parquet(neighbour_wind)
+        A.index = pd.DatetimeIndex(A.index)
+        A = (A.tz_localize("UTC") if A.index.tz is None else A.tz_convert("UTC")).reindex(idx)
+        calm = 1.0 - 1 / (1 + np.exp(-(df["wind_speed_weighted"].values - 7.5) / 1.5))
+        for a in _fnw.AREAS:
+            r = _turbine(A[f"{a}_wind_speed_weighted"].values, A[f"{a}_temperature_weighted"].values)
+            r = np.where(np.isfinite(r), r, float(np.nanmean(r[tr])))
+            c, y = phys(r)
+            c_nw[f"nw_{a}"] = c
+            nw_cols[f"Y_nw_{a}"] = y
+            nw_cols[f"Y_nw_{a}_calm"] = y * calm
+        feats += [f"Y_nw_{a}" for a in _fnw.AREAS] + [f"Y_nw_{a}_calm" for a in _fnw.AREAS]
     i_w = 1 + feats.index("Y_wind_gw")
     i_s = 1 + feats.index("Y_solar_gw")
     i_t = 1 + feats.index("Y_temp")
     nb = 1 + len(feats)
     hi = {i_w: 0.0, i_s: 0.0}
+    hi.update({1 + feats.index(k): 0.0 for k in nw_cols})
     lo = {nb: 0.0, nb + 1: 0.0}
 
     def base_cols(seas):
         cols = {"is_workday": is_wd, "Y_wind_gw": Yw, "Y_solar_gw": Ys, "Y_temp": Yt,
                 "Y_se1_lag168": Yz["se1"], "Y_se3_lag168": Yz["se3"],
                 "Y_ee_lag168": Yz["ee"], "is_holiday": is_hol,
-                "Y_fi_lag168": np.nan_to_num(W.lag(fi - seas, 168))}
+                "Y_fi_lag168": np.nan_to_num(W.lag(fi - seas, 168)), **nw_cols}
         return np.column_stack([np.ones(n)] + [cols[f] for f in feats])
 
     def fit_l2(seas):
@@ -207,11 +237,12 @@ def build(store: Path, train_from: str, train_to: str | None,
     last = np.where(tr)[0][-1]
     names = ["intercept"] + feats
     coef = dict(zip(names + ["deficit*one", "deficit*gate"], map(float, cf)))
+    version = VERSION_NW if nw_cols else VERSION
     log("  coefficients: " + "  ".join(f"{k} {v:+.3f}" for k, v in coef.items()))
 
     seasonal = json.loads((CC / "data" / "seasonal_components_default.json").read_text(encoding="utf-8"))
     window = [str(idx[tr][0]), str(idx[tr][-1])]
-    seasonal["version"] = VERSION
+    seasonal["version"] = version
     seasonal["components"]["fi"] = {"P_hour_dt": np.asarray(comp["P_hour_dt"]).tolist(),
                                     "hourly": HOURLY, "P_day": comp["P_day"],
                                     "P_week": comp["P_week"]}
@@ -231,7 +262,7 @@ def build(store: Path, train_from: str, train_to: str | None,
         "studies/build_weather_free_model.py.")
 
     spike = {
-        "version": VERSION,
+        "version": version,
         "layer": "L2 ridge + L3 AR(1) + L4 GPD POT, with v2.20.0 blocks",
         "ridge_features": feats,
         "ridge_coef": [float(v) for v in cf[:nb]],
@@ -239,7 +270,7 @@ def build(store: Path, train_from: str, train_to: str | None,
         "gpd_right": right if isinstance(right, dict) and "shape" in right else None,
         "hill_right_alpha": float(_pmf.hill_estimator(eta, k=k_hill)),
         "hill_left_alpha": float(_pmf.hill_estimator(-eta, k=k_hill)),
-        "physics_seasonal": {"wind_gw": c_wind, "solar_gw": c_solar},
+        "physics_seasonal": {"wind_gw": c_wind, "solar_gw": c_solar, **c_nw},
         "capacity_reference": {"wind_mw": float(wcap[last] * 1000),
                                "solar_mw": float(scap[last] * 1000)},
         "nuclear": {"form": NUC_FORM, "measure": "sustained (24 h max)",
@@ -248,6 +279,12 @@ def build(store: Path, train_from: str, train_to: str | None,
                     "reference_mw": float(nref.values[last])},
         "intraday_blend": {"anchors": list(ANCHORS), "profiles": prof.tolist(),
                            "ridge": W.BLEND_RIDGE},
+        **({"neighbour_wind": {
+            "areas": {a: [{k: site[k] for k in ("lat", "lon", "wind_weight")}
+                          for site in _fnw.AREAS[a]] for a in _fnw.AREAS},
+            "variables": {"wind": "wind_speed_120m", "temperature": "temperature_2m"},
+            "calm": {"mid": 7.5, "width": 1.5},
+            "source": "Open-Meteo forecast, one multi-site request"}} if nw_cols else {}),
         "stats": {"n_train": int(okl.sum()), "eta_train_mean": float(eta.mean()),
                   "eta_train_sigma": float(eta.std()),
                   "eta_train_skew": float(((eta - eta.mean()) ** 3).mean() / eta.std() ** 3),
@@ -274,11 +311,14 @@ def main() -> None:
     ap.add_argument("--train-to", default=None, help="exclusive end (UTC date)")
     ap.add_argument("--out-dir", type=Path, default=REPO / "output" / "v2_20_candidate")
     ap.add_argument("--with-lag168", action="store_true")
+    ap.add_argument("--neighbour-wind", type=Path, default=None,
+                    help="market_neighbour_weather.parquet: add the neighbour wind block")
     ap.add_argument("--install", action="store_true",
                     help="also write the artifacts into the integration's data dir")
     args = ap.parse_args()
     seasonal, spike, meta = build(args.data_store, args.train_from, args.train_to,
-                                  use_lag168=args.with_lag168)
+                                  use_lag168=args.with_lag168,
+                                  neighbour_wind=args.neighbour_wind)
     targets = [args.out_dir] + ([CC / "data"] if args.install else [])
     for d in targets:
         d.mkdir(parents=True, exist_ok=True)

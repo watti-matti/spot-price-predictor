@@ -1614,6 +1614,18 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             # Fetch weather (always)
             weather = await self.api.fetch_weather()
 
+            # v2.21.0: wind at the neighbour sites the model declares (one
+            # request). A failure only drops the input: the model then uses
+            # seasonal-normal neighbour wind.
+            neighbour_wind: dict[str, Any] | None = None
+            nw_areas = (self._pipeline.neighbour_wind_areas
+                        if self._pipeline is not None else None)
+            if nw_areas:
+                try:
+                    neighbour_wind = await self.api.fetch_neighbour_wind(nw_areas)
+                except Exception as err:
+                    _LOGGER.warning("Neighbour wind unavailable: %s", err)
+
             # Fetch spot prices
             spot_prices = await self.api.fetch_spot_prices()
 
@@ -1822,7 +1834,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 try:
                     pipeline_diagnostics, dk_by_date = self._apply_pipeline_pre_dk(
                         forecast, neighbor=neighbor, spot_prices=spot_prices,
-                        netload_hourly=netload_hourly, grid_data=nuclear_data)
+                        netload_hourly=netload_hourly, grid_data=nuclear_data,
+                        neighbour_wind=neighbour_wind)
                 except Exception as e:
                     _LOGGER.warning("Prediction pipeline overwrite failed: %s", e)
                     pipeline_diagnostics = {"error": str(e)}
@@ -2000,6 +2013,31 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             _LOGGER.exception("Unexpected error during update")
             return self._return_cached_or_fail(err)
 
+    @staticmethod
+    def _align_neighbour_wind(timestamps, neighbour_wind: dict[str, Any] | None):
+        """Align the neighbour wind series to the forecast hours BY TIME.
+        Hours the fetch does not cover are NaN (zero contribution)."""
+        import numpy as np
+
+        if not neighbour_wind or not neighbour_wind.get("time"):
+            return None
+        pos = {}
+        for i, t in enumerate(neighbour_wind["time"]):
+            try:
+                pos[np.datetime64(_iso_to_naive_ts(t), "h")] = i
+            except Exception:
+                continue
+        at = [pos.get(np.datetime64(t, "h")) for t in timestamps]
+        out = {}
+        for area, v in neighbour_wind.items():
+            if area == "time" or not isinstance(v, dict):
+                continue
+            out[area] = {
+                k: np.array([float(v[k][i]) if i is not None and i < len(v[k]) else np.nan
+                             for i in at], dtype=float)
+                for k in ("wind", "temp")}
+        return out
+
     def _apply_pipeline_pre_dk(
         self,
         forecast: list[dict[str, Any]],
@@ -2007,6 +2045,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         spot_prices: list[dict[str, Any]] | None = None,
         netload_hourly: dict[str, list[dict[str, Any]]] | None = None,
         grid_data: dict[str, float] | None = None,
+        neighbour_wind: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, dict]]:
         """Run the L1+L2+L3+L4+floor prediction pipeline plus fan-chart
         sampling and write the result into every row of ``forecast``.
@@ -2099,6 +2138,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             wind_capacity_mw=grid_data.get("wind_capacity_mw"),
             solar_capacity_mw=grid_data.get("solar_capacity_mw"),
             nuclear_deficit_gw=nuclear_deficit,
+            neighbour_wind=self._align_neighbour_wind(timestamps, neighbour_wind),
         )
         pipeline_mean = out["mean_eur_mwh"]
         published = _kp.published_by_hour(spot_prices)
