@@ -604,9 +604,20 @@ class SpotPriceApiClient:
             periods: list of {start: str, end: str, unavailable_mw: float,
                               available_mw: float}
         """
+        # v2.21.0: ask for nuclear production/generation messages published
+        # in the last 400 days (latest version of each; outdated versions
+        # are excluded by default). The bare endpoint returns only the
+        # newest messages of every fuel and area, which can push Finnish
+        # nuclear outages out of the page.
+        since = (datetime.now(timezone.utc) - timedelta(days=400)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        params = [("limit", "2000"), ("fuelTypes", str(UMM_FUEL_TYPE_NUCLEAR)),
+                  ("messageTypes", "1"), ("messageTypes", "2"),
+                  ("publicationStartDate", since)]
         try:
             async with self._session.get(
                 API_NORDPOOL_UMM,
+                params=params,
                 headers={"Accept": "application/json"},
                 timeout=30,
             ) as resp:

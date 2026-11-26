@@ -72,6 +72,7 @@ def _load(name):
 pipeline_mod = _load("pipeline")
 hc = _load("hourly_calibration")
 holidays_mod = _load("holidays")
+ns_mod = _load("nuclear_schedule")
 
 spec = importlib.util.spec_from_file_location("wfl1", REPO / "studies" / "exp_weather_free_l1.py")
 wfl1 = importlib.util.module_from_spec(spec)
@@ -97,6 +98,13 @@ def main() -> None:
                     help="directory with market_neighbour_weather[_issued].parquet, "
                          "for candidates with a neighbour_wind block")
     ap.add_argument("--oos-from", default=None, help="out-of-sample start (UTC date)")
+    ap.add_argument("--umm", type=Path, default=None,
+                    help="market_umm_nuclear.parquet: give candidates the hourly "
+                         "deficit schedule (runtime nuclear_schedule) from the UMM "
+                         "messages as known at each origin")
+    ap.add_argument("--umm-arms", default="",
+                    help="comma list of candidate labels that get the schedule "
+                         "(default: all candidates)")
     ap.add_argument("--dump", action="store_true", help="also write the per-hour rows")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--prod-data-dir", type=Path, default=REPO / "tests" / "fixtures" / "v2_17_1",
@@ -192,6 +200,24 @@ def main() -> None:
     # nuclear output, and installed capacity, both as known at the origin
     nuc_mw = pd.Series(df["nuclear_mw"].values * 4372.0, index=idx)
     nuc_max24 = nuc_mw.rolling(24, min_periods=12).max().values
+    umm = None
+    if args.umm is not None:
+        sys.path.insert(0, str(REPO))
+        from src import umm_history as _um
+        umm = pd.read_parquet(args.umm)
+        umm = umm[umm["area"] == "FI"]
+    umm_arms = set(a for a in args.umm_arms.split(",") if a) or set(cands)
+
+    def schedule_at(o):
+        """The UMM schedule as known at origin o, in the live fetch format."""
+        k = _um.as_known_at(umm, o)
+        out = []
+        for unit, g in k.groupby("unit"):
+            out.append({"plant": unit, "periods": [
+                {"start": s_.isoformat(), "end": e_.isoformat(), "unavailable_mw": float(mw or 0.0)}
+                for s_, e_, mw in zip(g["start"], g["stop"], g["unavailable_mw"])]})
+        return out
+
     groups = R.groupby("o", sort=True).indices
     for i, (p0, rows) in enumerate(groups.items()):
         hs = R["t"].values[rows]
@@ -200,6 +226,8 @@ def main() -> None:
         published = hs - 168 <= p0 + wfl1.PUBLISHED_AHEAD_H
         lag_real = np.where(published, np.nan_to_num(Yfi[hs - 168]), 0.0)
         now = pd.Timestamp(ts_all[p0]).tz_localize("UTC").to_pydatetime()
+        sched = schedule_at(idx[p0]) if umm is not None else None
+        hours_dt = [pd.Timestamp(t).tz_localize("UTC").to_pydatetime() for t in tsh]             if umm is not None else None
         for a, p in pipes.items():
             extra = {}
             if a in cands:
@@ -207,6 +235,9 @@ def main() -> None:
                          "solar_capacity_mw": float(df["solar_capacity_mw"].values[p0]),
                          "nuclear_deficit_gw": p.nuclear_deficit_gw(
                              float(nuc_max24[p0 - 1]), now=now)}
+                if sched is not None and a in umm_arms and extra["nuclear_deficit_gw"] is not None:
+                    extra["nuclear_deficit_gw"] = np.asarray(ns_mod.deficit_schedule_gw(
+                        extra["nuclear_deficit_gw"], sched, now, hours_dt), dtype=float)
                 if p.neighbour_wind_areas:
                     extra["neighbour_wind"] = neighbour_wind(p.neighbour_wind_areas, hs, p0)
             if prev[a] is not None:

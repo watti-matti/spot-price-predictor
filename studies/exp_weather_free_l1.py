@@ -489,13 +489,18 @@ def hac_t(d: np.ndarray, lag_: int = 7):
 # ── main ────────────────────────────────────────────────────────────
 
 def main() -> None:
-    global GATE_MID, GATE_WIDTH, TRAIN_FROM
+    global GATE_MID, GATE_WIDTH, TRAIN_FROM, EVAL_START
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-store", type=Path, default=REPO / "data_store")
     ap.add_argument("--issued-weather", type=Path, default=None,
                     help="fi_weather_issued.parquet: score each forecast hour with the "
                          "weather as ISSUED ceil(lead_h / 24) days before (training "
                          "keeps the analysis weather)")
+    ap.add_argument("--umm", type=Path, default=None,
+                    help="market_umm_nuclear.parquet: adds nuclear inputs, as known at "
+                         "the origin: Q = the held deficit + the change in FI "
+                         "unavailability the UMM schedule announces; R = returns only "
+                         "(the held deficit lowered when units are announced back)")
     ap.add_argument("--neighbour-weather", type=Path, default=None,
                     help="directory with market_neighbour_weather[_issued].parquet "
                          "(default: --data-store)")
@@ -507,12 +512,15 @@ def main() -> None:
     ap.add_argument("--tag", default="", help="suffix for the output files")
     ap.add_argument("--ar-fits", default="", help="fits that also get L3 AR arms")
     ap.add_argument("--train-from", default=None, help="training window start (UTC date)")
+    ap.add_argument("--eval-start", default=None, help="first scored month (UTC date)")
     ap.add_argument("--gate-mid", type=float, default=GATE_MID)
     ap.add_argument("--gate-width", type=float, default=GATE_WIDTH)
     args = ap.parse_args()
     GATE_MID, GATE_WIDTH = args.gate_mid, args.gate_width
     if args.train_from:
         TRAIN_FROM = pd.Timestamp(args.train_from, tz="UTC")
+    if args.eval_start:
+        EVAL_START = pd.Timestamp(args.eval_start, tz="UTC")
     t_start = time.time()
     keep = ["RAW"] + [f for f in args.fits.split(",") if f and f != "RAW"]
     unknown = [f for f in keep if f not in FITS]
@@ -641,6 +649,15 @@ def main() -> None:
     print(f"outage hours (deficit >= {OUTAGE_GW} GW) since 2023: "
           f"{(deficit[idx >= TRAIN_FROM] >= OUTAGE_GW).mean():.1%}")
 
+    # UMM history (FI nuclear), every version with its publication time
+    umm = None
+    if args.umm is not None:
+        sys.path.insert(0, str(REPO))
+        from src import umm_history as _um
+        umm = pd.read_parquet(args.umm)
+        umm = umm[umm["area"] == "FI"]
+        print(f"UMM: {len(umm):,} FI nuclear rows, {umm['message_id'].nunique():,} messages")
+
     # scored arms: (fit, nuclear input, L3 AR mode)
     #   AR "-"  none (all earlier runs)
     #   ARp     production's L3: phi_prod^h * (actual - recorded raw forecast)
@@ -651,10 +668,11 @@ def main() -> None:
     ar_fits = [f for f in args.ar_fits.split(",") if f]
     variants = []
     for f, (_, nucterm, _, _) in FITS.items():
-        ks = ("O", "P", "Z") if nucterm else ("-",)
+        ks = (("O", "P", "Z") + (("Q", "R") if umm is not None else ())) if nucterm else ("-",)
         variants += [(f, k, "-") for k in ks]
         if f in ar_fits:
-            variants += [(f, "P" if nucterm else "-", a) for a in ("ARp", "ARn")]
+            for kk in (("P", "Q", "R") if umm is not None else ("P",)) if nucterm else ("-",):
+                variants += [(f, kk, a) for a in ("ARp", "ARn")]
     vname = [f + (f"|{k}" if k != "-" else "") + (f"+{a}" if a != "-" else "")
              for f, k, a in variants]
     last_raw = {v: {} for v in vname}   # hour -> recorded raw forecast (ARp)
@@ -842,6 +860,16 @@ def main() -> None:
             dO = np.clip(nref_v[p0] - nuc_level_v[hs], 0, None) / 1000
             dP = np.full(len(hs), deficit_trail[p0 - 1])
             nuc_in = {"O": dO, "P": dP, "Z": np.zeros(len(hs)), "-": np.zeros(len(hs))}
+            umm_known = _um.as_known_at(umm, idx[p0]) if umm is not None else None
+            u0 = (min(_um.unavailable_mw(umm_known, idx[[p0]], "FI")[0], 4400.0) / 1000
+                  if umm is not None else 0.0)
+
+            def q_deficit(hh, returns_only=False):
+                """Held deficit + the change the UMM schedule announces
+                (only its decreases if returns_only)."""
+                u = np.minimum(_um.unavailable_mw(umm_known, idx[hh], "FI"), 4400.0) / 1000
+                du = np.minimum(u - u0, 0.0) if returns_only else u - u0
+                return np.maximum(0.0, deficit_trail[p0 - 1] + du)
 
             rec["t"].append(hs); rec["o"].append(np.full(len(hs), p0))
             rec["lead"].append(hs - p0); rec["act"].append(fi[hs])
@@ -899,7 +927,7 @@ def main() -> None:
                 nucterm = FITS[f][1]
                 d_in = {"O": np.clip(nref_v[p0] - nuc_level_v[hh], 0, None) / 1000,
                         "P": np.full(len(hh), deficit_trail[p0 - 1]),
-                        "Z": np.zeros(len(hh)), "-": np.zeros(len(hh))}[k]
+                        "Z": np.zeros(len(hh)), "-": np.zeros(len(hh))}.get(k)                     if k not in ("Q", "R") else q_deficit(hh, returns_only=(k == "R"))
                 pre = seas[hh] + Xb @ cf[:nb_f]
                 mods = {"one": 1.0, "hdd": wx("hdd", hh), "calm": calm_h,
                         "gate": gate(pf.apply_floor(pre))}
