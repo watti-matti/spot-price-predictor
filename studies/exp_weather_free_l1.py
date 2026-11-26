@@ -478,6 +478,10 @@ def main() -> None:
     global GATE_MID, GATE_WIDTH, TRAIN_FROM
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-store", type=Path, default=REPO / "data_store")
+    ap.add_argument("--issued-weather", type=Path, default=None,
+                    help="fi_weather_issued.parquet: score each forecast hour with the "
+                         "weather as ISSUED ceil(lead_h / 24) days before (training "
+                         "keeps the analysis weather)")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--nuclear", choices=("sustained", "hourly"), default="sustained")
     ap.add_argument("--dump", action="store_true", help="also write per-hour rows")
@@ -526,6 +530,28 @@ def main() -> None:
     # tightness modulators for the nuclear interaction
     hdd = np.maximum(0.0, 17.0 - T) / 10.0                      # heating demand
     calm = 1.0 - 1 / (1 + np.exp(-(df["wind_speed_weighted"].values - 7.5) / 1.5))
+
+    # Issued weather for SCORING (honest lead dependence): per lead N the
+    # forecast issued N days before; training keeps the analysis weather.
+    base_wx = {"rho": rho, "seff": seff, "Yt": Yt, "hdd": hdd, "calm": calm}
+    iw = None
+    if args.issued_weather is not None:
+        I = pd.read_parquet(args.issued_weather)
+        I.index = pd.DatetimeIndex(I.index)
+        I = (I.tz_localize("UTC") if I.index.tz is None else I.tz_convert("UTC")).reindex(idx)
+        iw = {k: np.full((7, n), np.nan) for k in base_wx}
+        for L in range(1, 8):
+            TL = I[f"temperature_weighted_l{L}"].values
+            WL = I[f"wind_speed_weighted_l{L}"].values
+            GL = I[f"solar_irradiance_weighted_l{L}"].values
+            iw["rho"][L - 1] = (1 / (1 + np.exp(-(WL - 7.5) / 1.5))
+                                * (101325 / (287.05 * (TL + 273.15))) / 1.225)
+            iw["seff"][L - 1] = GL * (1 - 0.004 * np.maximum(0, TL + 0.03 * GL - 25))
+            iw["Yt"][L - 1] = TL - sd.compute_seasonal_part(ts, SEASONAL["components"]["temp"])
+            iw["hdd"][L - 1] = np.maximum(0.0, 17.0 - TL) / 10.0
+            iw["calm"][L - 1] = 1.0 - 1 / (1 + np.exp(-(WL - 7.5) / 1.5))
+        print(f"issued weather: {np.isfinite(iw['rho'][0]).mean():.0%} of hours have lead-1 values")
+    wx_fallback = {"n": 0, "total": 0}
 
     # nuclear SERVICE BREAKS, not curtailment. Realised output also dips
     # when the price is low or negative (economic curtailment), so an
@@ -757,15 +783,28 @@ def main() -> None:
             rec["def"].append(deficit[hs])
             hour = idx.hour.values[hs]
 
+            def wx(name, hh):
+                """Weather at the forecast hours as known at the origin p0."""
+                if iw is None:
+                    return base_wx[name][hh]
+                lead = np.clip(np.ceil((hh - p0) / 24.0).astype(int), 1, 7)
+                v = iw[name][lead - 1, hh]
+                miss = ~np.isfinite(v)
+                if name == "rho":
+                    wx_fallback["n"] += int(miss.sum())
+                    wx_fallback["total"] += len(hh)
+                return np.where(miss, base_wx[name][hh], v)
+
             def predict(f, k, hh):
                 """Raw (floored, pre-corrector, pre-AR) forecast for hours hh."""
                 comp, seas, cf = models[f]
                 capw = FITS[f][2]
+                rho_h, seff_h = wx("rho", hh), wx("seff", hh)
                 if capw:
-                    yw = rho[hh] * wcap[p0] - S["wind_cap"][hh]
-                    ys = seff[hh] / 1000 * scap[p0] - S["solar_cap"][hh]
+                    yw = rho_h * wcap[p0] - S["wind_cap"][hh]
+                    ys = seff_h / 1000 * scap[p0] - S["solar_cap"][hh]
                 else:
-                    yw, ys = Yw[False][hh], Ys[False][hh]
+                    yw, ys = rho_h - S["wind"][hh], seff_h - S["solar"][hh]
                 pub = hh - 168 <= p0 + PUBLISHED_AHEAD_H
                 lagv = np.where(pub, np.nan_to_num((fi - seas)[hh - 168]), 0.0)
                 nb_f, nn_cols_f, nn_q = NBF[f]
@@ -773,16 +812,17 @@ def main() -> None:
                 known = {z: nn_day[z][np.maximum(src, 0)] for z in nn_day}
                 if nn_q > 0:   # ORACLE upper bound only: uses ACTUAL target-day prices
                     known = {z: known[z] + nn_q * (nn_day[z][day_ord[hh]] - known[z]) for z in known}
+                calm_h = wx("calm", hh)
                 Xb = np.column_stack([np.ones(len(hh)), lagv, is_wd[hh], yw, ys,
-                                      Yt[hh], Yz["se1"][hh], Yz["se3"][hh],
+                                      wx("Yt", hh), Yz["se1"][hh], Yz["se3"][hh],
                                       Yz["ee"][hh], is_hol[hh]]
-                                     + nn_cols_f(known, calm[hh]))
+                                     + nn_cols_f(known, calm_h))
                 nucterm = FITS[f][1]
                 d_in = {"O": np.clip(nref_v[p0] - nuc_level_v[hh], 0, None) / 1000,
                         "P": np.full(len(hh), deficit_trail[p0 - 1]),
                         "Z": np.zeros(len(hh)), "-": np.zeros(len(hh))}[k]
                 pre = seas[hh] + Xb @ cf[:nb_f]
-                mods = {"one": 1.0, "hdd": hdd[hh], "calm": calm[hh],
+                mods = {"one": 1.0, "hdd": wx("hdd", hh), "calm": calm_h,
                         "gate": gate(pf.apply_floor(pre))}
                 cols = nuc_columns(nucterm, d_in, mods)
                 raw = pf.apply_floor(pre + (np.column_stack(cols) @ cf[nb_f:] if cols else 0.0))
@@ -860,6 +900,8 @@ def main() -> None:
                         "horizon_h": HORIZON, "p90_threshold": p90,
                         "outage_gw": OUTAGE_GW,
                         "data_store": args.data_store.name,
+                        "issued_weather": args.issued_weather is not None,
+                        "issued_weather_fallback_share": (wx_fallback["n"] / max(wx_fallback["total"], 1)),
                         "nuclear_measure": args.nuclear},
            "variants": {}, "dm_vs_RAW": {}, "segments": {}, "fits": {},
            "replication": {}}
