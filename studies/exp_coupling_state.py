@@ -57,12 +57,19 @@ TEST_END = pd.Timestamp("2026-11-19", tz="UTC")
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-store", type=Path, required=True)
-    ap.add_argument("--se-weather", type=Path, required=True)
+    ap.add_argument("--se-weather", type=Path, default=None,
+                    help="parquet with se_north_wind (m/s); default: the data store's "
+                         "market_neighbour_weather se_north wind")
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--dump", type=Path, default=None, help="write test-period probabilities")
     args = ap.parse_args()
 
     df = W.load_frame(args.data_store)
-    se = pd.read_parquet(args.se_weather)
+    if args.se_weather is not None:
+        se = pd.read_parquet(args.se_weather)
+    else:
+        se = pd.read_parquet(args.data_store / "market_neighbour_weather.parquet")
+        se = se.rename(columns={"se_north_wind_speed_weighted": "se_north_wind"})
     se.index = pd.DatetimeIndex(se.index)
     se = (se.tz_localize("UTC") if se.index.tz is None else se.tz_convert("UTC")).resample("h").mean()
     df = df.join(se[["se_north_wind"]], how="left")
@@ -192,6 +199,13 @@ def main() -> None:
             print(f"  {b / 10:.1f}-{(b + 1) / 10:.1f}: {(yte[m] == 1).mean():.2f}  (n={m.sum():,})")
     if args.out:
         args.out.write_text(json.dumps(res, indent=1))
+    if args.dump:
+        out = Dt[["o", "t", "lead", "y"]].copy()
+        for which in ("climatology", "persistence", "full"):
+            for k, st in enumerate(STATES):
+                out[f"p_{which}_{st}"] = probs[which][:, k]
+        out.to_parquet(args.dump)
+        print(f"wrote {args.dump}")
 
 
 if __name__ == "__main__":

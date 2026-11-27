@@ -190,7 +190,17 @@ FITS = {
     "WN_cap_s9_dtl_b3_nwc_rlpx":      ("WN", None, True, 9),
     "WN_cap_s9_dtl_b3_nwc_rlsx":      ("WN", None, True, 9),
     "WN_cap_s9_dtl_b3_nwc_rlpx_lin":  ("WN", None, True, 9),
+    # Step 3: neighbour price levels in L2 (v2.21 recipe + SE1/SE3/EE level, x calm)
+    "WN+gate_cap_s9_dtl_b3_nwc_nl3":  ("WN", "gate", True, 9),   # held levels (control)
+    "WN+gate_cap_s9_dtl_b3_nwc_nf3":  ("WN", "gate", True, 9),   # SE1/EE forecast levels
 }
+# Step 3 forecast arms: the SE1 and EE level for the target day comes from
+# studies/exp_neighbour_price_model.py (out-of-sample, monthly refit).
+#   training  day d's level as forecast one day ahead (k = 1); before the
+#             first forecast, day d-1's actual level (= k = 1 persistence)
+#   scoring   day d's actual level if published at the origin, else the
+#             forecast made at the origin for day d
+NEIGH_FC = {"WN+gate_cap_s9_dtl_b3_nwc_nf3"}
 # FI residual load (Step 2), GW, from forecast-time inputs only:
 #   RL = load proxy(issued temperature, calendar) - a * rho * wind capacity
 #        - available nuclear (180-day reference - deficit input)
@@ -214,7 +224,8 @@ RL_KNOTS_Q, RL_SOFT_W = (0.5, 0.75, 0.9), 0.5
 #   nwc  plus each column x FI calm (neighbours set the price when FI is calm)
 NW_AREAS = ("se_north", "se_south", "ee")
 NEIGH_WIND = {"WN+gate_cap_s9_dtl_b3_nw": "nw", "WN+gate_cap_s9_dtl_b3_nwc": "nwc",
-              **{f: "nwc" for f in RES_LOAD}}
+              **{f: "nwc" for f in RES_LOAD},
+              "WN+gate_cap_s9_dtl_b3_nwc_nl3": "nwc", "WN+gate_cap_s9_dtl_b3_nwc_nf3": "nwc"}
 NEIGH_ORACLE_Q = {"NB_q000": 0.0, "NB_ORACLE_q050": 0.5, "NB_ORACLE_q100": 1.0}
 # Extra L2 columns: the neighbours' price level as KNOWN at forecast time.
 # For a target hour on local day d the model uses the mean SE3 / EE price
@@ -225,7 +236,8 @@ NEIGH_ORACLE_Q = {"NB_q000": 0.0, "NB_ORACLE_q050": 0.5, "NB_ORACLE_q100": 1.0}
 #   calm     ONLY level x calm wind: no effect on windy hours (FI decoupled)
 NEIGH_NOW = {"WN+gate_cap_s9_dtl_b3_nl": "lvl", "WN+gate_cap_s9_dtl_b3_nlc": "lvlcalm",
              "WN+gate_cap_s9_dtl_b3_nco": "calm",
-             "NB_q000": "lvlcalm3", "NB_ORACLE_q050": "lvlcalm3", "NB_ORACLE_q100": "lvlcalm3"}
+             "NB_q000": "lvlcalm3", "NB_ORACLE_q050": "lvlcalm3", "NB_ORACLE_q100": "lvlcalm3",
+             "WN+gate_cap_s9_dtl_b3_nwc_nl3": "lvlcalm3", "WN+gate_cap_s9_dtl_b3_nwc_nf3": "lvlcalm3"}
 # Intraday profile per fit (default "utc" = SPP's single UTC P_hour).
 #   hl   one profile on LOCAL (Europe/Helsinki) hour: isolates DST
 #   dtu  one profile per day type (workday / Saturday / Sunday+holiday), UTC hour
@@ -238,7 +250,8 @@ HOURLY = {"RAW_dtl": "dtl", "WN+gate_cap_s9_hl": "hl",
           "WN+gate_cap_s9_dtl_b3_nco": "dtl",
           "NB_q000": "dtl", "NB_ORACLE_q050": "dtl", "NB_ORACLE_q100": "dtl",
           "WN+gate_cap_s9_dtl_b3_nw": "dtl", "WN+gate_cap_s9_dtl_b3_nwc": "dtl",
-          **{f: "dtl" for f in RES_LOAD}}
+          **{f: "dtl" for f in RES_LOAD},
+          "WN+gate_cap_s9_dtl_b3_nwc_nl3": "dtl", "WN+gate_cap_s9_dtl_b3_nwc_nf3": "dtl"}
 # Level-scaled intraday profile (second stage, on top of the finished model):
 #   price += beta * s(t) * (l(t) - l_bar) / l_bar
 # s = the day-type profile with its daily mean removed, l = the local-day
@@ -259,7 +272,9 @@ BLEND = {"WN+gate_cap_s9_dtl_b2": (20.0, 80.0),
          "NB_ORACLE_q100": (10.0, 45.0, 100.0),
          "WN+gate_cap_s9_dtl_b3_nw": (10.0, 45.0, 100.0),
          "WN+gate_cap_s9_dtl_b3_nwc": (10.0, 45.0, 100.0),
-         **{f: (10.0, 45.0, 100.0) for f in RES_LOAD}}
+         **{f: (10.0, 45.0, 100.0) for f in RES_LOAD},
+         "WN+gate_cap_s9_dtl_b3_nwc_nl3": (10.0, 45.0, 100.0),
+         "WN+gate_cap_s9_dtl_b3_nwc_nf3": (10.0, 45.0, 100.0)}
 BLEND_RIDGE = 10.0
 HOLIDAYS = build_holiday_set(2021, 2028)
 # Modulators multiplying the deficit. All are known at the origin: the
@@ -527,6 +542,9 @@ def main() -> None:
     ap.add_argument("--neighbour-weather", type=Path, default=None,
                     help="directory with market_neighbour_weather[_issued].parquet "
                          "(default: --data-store)")
+    ap.add_argument("--neighbour-forecast", type=Path, default=None,
+                    help="rows parquet of exp_neighbour_price_model.py (Step 3 nf arms)")
+    ap.add_argument("--neighbour-forecast-model", default="lvl")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--nuclear", choices=("sustained", "hourly"), default="sustained")
     ap.add_argument("--dump", action="store_true", help="also write per-hour rows")
@@ -686,6 +704,24 @@ def main() -> None:
         nn_day[z] = dm
     nn_train = {z: np.r_[np.nan, nn_day[z]][day_ord] for z in nn_day}   # day d-1
     nn_actual = {z: nn_day[z][day_ord] for z in nn_day}                  # day d: ORACLE only
+    nf_k1, nf_at = {}, {}
+    if any(f in NEIGH_FC for f in FITS):
+        if args.neighbour_forecast is None:
+            raise SystemExit("nf arms need --neighbour-forecast")
+        day_str = pd.Index(pd.unique(idx.tz_convert("Europe/Helsinki").strftime("%Y-%m-%d")))
+        NF = pd.read_parquet(args.neighbour_forecast)
+        NF = NF[NF["d0_date"].isin(day_str) & NF["D_date"].isin(day_str)]
+        c0, cD = day_str.get_indexer(NF["d0_date"]), day_str.get_indexer(NF["D_date"])
+        vals = NF[args.neighbour_forecast_model].values
+        for z, Z in (("se1", "SE1"), ("ee", "EE")):
+            m = (NF["zone"] == Z).values
+            nf_at[z] = dict(zip(zip(c0[m].tolist(), cD[m].tolist()), vals[m].tolist()))
+            k1 = np.full(len(day_str), np.nan)
+            mk = m & (NF["k"] == 1).values
+            k1[cD[mk]] = vals[mk]
+            nf_k1[z] = k1
+        print("neighbour forecast: " + ", ".join(
+            f"{z} {np.isfinite(nf_k1[z]).sum()} days" for z in nf_k1))
 
     base_ok = (np.isfinite(fi) & np.isfinite(rho) & np.isfinite(seff)
                & np.isfinite(Yt) & np.isfinite(deficit)
@@ -807,6 +843,11 @@ def main() -> None:
             nn_q = NEIGH_ORACLE_Q.get(f, 0.0)
             nn_fit = ({z: nn_train[z] + nn_q * (nn_actual[z] - nn_train[z]) for z in nn_train}
                       if nn_q > 0 else nn_train)
+            if f in NEIGH_FC:
+                nn_fit = dict(nn_fit)
+                for z in nf_k1:
+                    fk = nf_k1[z][day_ord]
+                    nn_fit[z] = np.where(np.isfinite(fk), fk, nn_train[z])
             nn_c = ({z: float(np.nanmean(nn_fit[z][tr])) for z in nn_fit}
                     if nn_mode else None)
 
@@ -1003,6 +1044,13 @@ def main() -> None:
                 nb_f, nn_cols_f, nn_q, nw_cols_f, rl_mode_f = NBF[f]
                 src = np.minimum(day_ord[hh] - 1, day_ord[p0])   # latest published day
                 known = {z: nn_day[z][np.maximum(src, 0)] for z in nn_day}
+                if f in NEIGH_FC:
+                    d0c = int(day_ord[p0])
+                    for z in nf_at:
+                        dd = day_ord[hh]
+                        fc = np.array([nn_day[z][d] if d <= d0c else nf_at[z].get((d0c, int(d)), np.nan)
+                                       for d in dd])
+                        known[z] = np.where(np.isfinite(fc), fc, known[z])
                 if nn_q > 0:   # ORACLE upper bound only: uses ACTUAL target-day prices
                     known = {z: known[z] + nn_q * (nn_day[z][day_ord[hh]] - known[z]) for z in known}
                 calm_h = wx("calm", hh)
