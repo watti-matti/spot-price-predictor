@@ -63,17 +63,22 @@ def main() -> None:
     ap.add_argument("--eval-start", default="2025-01-01")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--neighbour-rows", type=Path,
+                    default=REPO / "studies/results/exp_neighbour_hourly_model_rows.parquet")
+    ap.add_argument("--neighbour-col", default="model",
+                    help="forecast column, e.g. 'm:+near+shape' in the ablation rows")
     args = ap.parse_args()
     eval_start = pd.Timestamp(args.eval_start, tz="UTC")
 
     df = W.load_frame(args.data_store)
     idx = df.index
-    E = pd.read_parquet(REPO / "studies/results/exp_neighbour_hourly_model_rows.parquet")
+    E = pd.read_parquet(args.neighbour_rows)
+    print(f"neighbour forecasts: {args.neighbour_rows.name} [{args.neighbour_col}]")
     R = pd.read_parquet(REPO / "studies/results/exp_weather_free_l1_nf_rows.parquet")
     M = R[["o", "t", "lead", "act", BASE, BASE_AR]]
     for z in ("SE1", "EE", "SE3"):
-        Ez = E[E.zone == z][["o", "t", "model", "act", "known", "se_out_known"]].rename(
-            columns={"model": f"P_{z}", "act": f"A_{z}", "known": f"k_{z}", "se_out_known": f"u_{z}"})
+        Ez = E[E.zone == z][["o", "t", args.neighbour_col, "act", "known", "se_out_known"]].rename(
+            columns={args.neighbour_col: f"P_{z}", "act": f"A_{z}", "known": f"k_{z}", "se_out_known": f"u_{z}"})
         M = M.merge(Ez, on=["o", "t"])
     M = M[~M.k_SE1.values].reset_index(drop=True)
     M["se_out"] = M["u_SE1"]
