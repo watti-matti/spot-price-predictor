@@ -1,5 +1,7 @@
 # Step 3.1: forecasting the SE1 and EE price level
 
+> **Correction (2026-11-27):** the FI mixture figures in this file use coupling probabilities scored with analysis (realised) weather, which is not known at the origin. With issued weather, the coupling model has no skill and the mixture gains vanish. See `step3_hourly_neighbour_models.md`. The neighbour price figures are unaffected.
+
 **Result: below the plan's gate, and no gain inside the Finnish forecast.** The gate is to remove ≥ 50 % of the persistence error at D+1..D+3. The models remove 35 % (EE) and 30 % (SE1) of it overall, and 42 % and 31 % in winter.
 
 ## Setup

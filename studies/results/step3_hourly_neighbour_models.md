@@ -1,5 +1,13 @@
 # Step 3: hourly SE1 / SE3 / EE price models and the FI coupling mixture
 
+> **Correction (2026-11-27).** The FI mixture numbers below are not valid. The coupling probabilities π came from `exp_coupling_state.py`, which scored its test rows with the weather ANALYSIS at the target hour. That is effectively the realised weather, not known at the origin. Re-scored with the weather as issued for each lead (`exp_coupling_state.py --issued`):
+>
+> - **Coupling model:** log-loss skill against climatology falls from +3.2 % to −3.7 % overall, and to −26.8 % in November 2026.
+> - **Mixture with the hourly models:** +2.0 % overall, +2.0 % in winter and +3.7 % on the top-10 % hours, against the recipe. The claimed gain disappears.
+> - **The ORACLE line:** with actual neighbour prices and issued-weather π, the bound is −42.7 % rather than −50.7 %.
+>
+> The neighbour price models themselves are unaffected: they use issued weather throughout. See `step3_price_mixture_fit.md` for the honest fitted combination.
+
 **Result:**
 
 - **The neighbour models work.** Each zone's hourly model beats last week's price by 23–28 %, and by 30–33 % in winter during large Swedish outages.

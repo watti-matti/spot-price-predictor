@@ -1,5 +1,7 @@
 # Swedish prices during Swedish nuclear outages
 
+> **Correction (2026-11-27):** the FI mixture figures in this file use coupling probabilities scored with analysis (realised) weather, which is not known at the origin. With issued weather, the coupling model has no skill and the mixture gains vanish. See `step3_hourly_neighbour_models.md`. The neighbour price figures are unaffected.
+
 **Hypothesis (the user's):** SPP's neighbour prices are simplified, so the Swedish prices are poorly forecast, worst of all when Swedish supply changes. Better neighbour prices would improve the Finnish forecast.
 
 **Short answer:**
