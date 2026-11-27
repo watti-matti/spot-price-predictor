@@ -185,7 +185,27 @@ FITS = {
     # Step 1: issued neighbour wind (SE north, SE south, EE) in L2
     "WN+gate_cap_s9_dtl_b3_nw":  ("WN", "gate", True, 9),
     "WN+gate_cap_s9_dtl_b3_nwc": ("WN", "gate", True, 9),
+    # Step 2: FI residual load (load proxy - wind - available nuclear) in L2
+    "WN+gate_cap_s9_dtl_b3_nwc_rlp":  ("WN", "gate", True, 9),
+    "WN_cap_s9_dtl_b3_nwc_rlpx":      ("WN", None, True, 9),
+    "WN_cap_s9_dtl_b3_nwc_rlsx":      ("WN", None, True, 9),
+    "WN_cap_s9_dtl_b3_nwc_rlpx_lin":  ("WN", None, True, 9),
 }
+# FI residual load (Step 2), GW, from forecast-time inputs only:
+#   RL = load proxy(issued temperature, calendar) - a * rho * wind capacity
+#        - available nuclear (180-day reference - deficit input)
+# The load proxy and the wind factor a are fitted per month on the training
+# window against Fingrid's realised consumption and wind (targets only).
+# Price columns (all coefficients >= 0: more residual load, higher price):
+#   poly   z, z^2, z^3 of the standardised RL, z clipped to the training range
+#   soft   softplus hinges at the training RL quantiles 0.5 / 0.75 / 0.9
+#   lin    z only (control: the same information, no curvature)
+# "x" arms drop the price-gated nuclear term: nuclear enters through RL only.
+RES_LOAD = {"WN+gate_cap_s9_dtl_b3_nwc_rlp": "poly",
+            "WN_cap_s9_dtl_b3_nwc_rlpx": "poly",
+            "WN_cap_s9_dtl_b3_nwc_rlsx": "soft",
+            "WN_cap_s9_dtl_b3_nwc_rlpx_lin": "lin"}
+RL_KNOTS_Q, RL_SOFT_W = (0.5, 0.75, 0.9), 0.5
 # Neighbour wind in L2 (Step 1). Per area the turbine-curve wind proxy
 # (as for FI), deseasonalised like the FI wind. Training uses analysis
 # weather, scoring the weather as issued for the lead. Upper bound 0:
@@ -193,7 +213,8 @@ FITS = {
 #   nw   one column per area
 #   nwc  plus each column x FI calm (neighbours set the price when FI is calm)
 NW_AREAS = ("se_north", "se_south", "ee")
-NEIGH_WIND = {"WN+gate_cap_s9_dtl_b3_nw": "nw", "WN+gate_cap_s9_dtl_b3_nwc": "nwc"}
+NEIGH_WIND = {"WN+gate_cap_s9_dtl_b3_nw": "nw", "WN+gate_cap_s9_dtl_b3_nwc": "nwc",
+              **{f: "nwc" for f in RES_LOAD}}
 NEIGH_ORACLE_Q = {"NB_q000": 0.0, "NB_ORACLE_q050": 0.5, "NB_ORACLE_q100": 1.0}
 # Extra L2 columns: the neighbours' price level as KNOWN at forecast time.
 # For a target hour on local day d the model uses the mean SE3 / EE price
@@ -216,7 +237,8 @@ HOURLY = {"RAW_dtl": "dtl", "WN+gate_cap_s9_hl": "hl",
           "WN+gate_cap_s9_dtl_b3_nl": "dtl", "WN+gate_cap_s9_dtl_b3_nlc": "dtl",
           "WN+gate_cap_s9_dtl_b3_nco": "dtl",
           "NB_q000": "dtl", "NB_ORACLE_q050": "dtl", "NB_ORACLE_q100": "dtl",
-          "WN+gate_cap_s9_dtl_b3_nw": "dtl", "WN+gate_cap_s9_dtl_b3_nwc": "dtl"}
+          "WN+gate_cap_s9_dtl_b3_nw": "dtl", "WN+gate_cap_s9_dtl_b3_nwc": "dtl",
+          **{f: "dtl" for f in RES_LOAD}}
 # Level-scaled intraday profile (second stage, on top of the finished model):
 #   price += beta * s(t) * (l(t) - l_bar) / l_bar
 # s = the day-type profile with its daily mean removed, l = the local-day
@@ -236,7 +258,8 @@ BLEND = {"WN+gate_cap_s9_dtl_b2": (20.0, 80.0),
          "NB_q000": (10.0, 45.0, 100.0), "NB_ORACLE_q050": (10.0, 45.0, 100.0),
          "NB_ORACLE_q100": (10.0, 45.0, 100.0),
          "WN+gate_cap_s9_dtl_b3_nw": (10.0, 45.0, 100.0),
-         "WN+gate_cap_s9_dtl_b3_nwc": (10.0, 45.0, 100.0)}
+         "WN+gate_cap_s9_dtl_b3_nwc": (10.0, 45.0, 100.0),
+         **{f: (10.0, 45.0, 100.0) for f in RES_LOAD}}
 BLEND_RIDGE = 10.0
 HOLIDAYS = build_holiday_set(2021, 2028)
 # Modulators multiplying the deficit. All are known at the origin: the
@@ -629,6 +652,27 @@ def main() -> None:
     nref_v = nref.values
     nuc_level_v = nuc_level.values
 
+    # Step 2 residual load: realised Fingrid consumption and wind are only
+    # TARGETS for the load proxy and the wind factor (fitted on train)
+    rl_on = any(f in RES_LOAD for f in FITS)
+    if rl_on:
+        gr = pd.read_parquet(args.data_store / "fi_grid_data.parquet")
+        gr.index = pd.DatetimeIndex(gr.index)
+        gr = (gr.tz_localize("UTC") if gr.index.tz is None else gr.tz_convert("UTC"))
+        gr = gr.resample("h").mean().reindex(idx)
+        load_act = gr["consumption_actual_mw"].values
+        wind_act = gr["wind_actual_mw"].values
+        lhour = loc.hour.values
+        th_doy = 2 * np.pi * (loc.dayofyear.values - 1) / 365.25
+
+        def load_design(hdd_h, hh):
+            """Load proxy columns: calendar x local hour, heating demand, annual."""
+            H = np.eye(24)[lhour[hh]]
+            wdh = is_wd[hh][:, None]
+            return np.column_stack([H, H[:, 1:] * wdh, hdd_h, hdd_h ** 2,
+                                    np.cos(th_doy[hh]), np.sin(th_doy[hh]),
+                                    np.cos(2 * th_doy[hh]), np.sin(2 * th_doy[hh])])
+
     day_code_all = pd.factorize(idx.tz_convert("Europe/Helsinki").strftime("%Y-%m-%d"))[0]
     # known neighbour level: daily means per local day, indexed by day code
     day_ord = day_code_all
@@ -668,10 +712,11 @@ def main() -> None:
     ar_fits = [f for f in args.ar_fits.split(",") if f]
     variants = []
     for f, (_, nucterm, _, _) in FITS.items():
-        ks = (("O", "P", "Z") + (("Q", "R") if umm is not None else ())) if nucterm else ("-",)
+        has_nuc = bool(nucterm) or f in RES_LOAD
+        ks = (("O", "P", "Z") + (("Q", "R") if umm is not None else ())) if has_nuc else ("-",)
         variants += [(f, k, "-") for k in ks]
         if f in ar_fits:
-            for kk in (("P", "Q", "R") if umm is not None else ("P",)) if nucterm else ("-",):
+            for kk in (("P", "Q", "R") if umm is not None else ("P",)) if has_nuc else ("-",):
                 variants += [(f, kk, a) for a in ("ARp", "ARn")]
     vname = [f + (f"|{k}" if k != "-" else "") + (f"+{a}" if a != "-" else "")
              for f, k, a in variants]
@@ -713,6 +758,40 @@ def main() -> None:
         Ys = {False: seff - S["solar"], True: seff / 1000 * scap - S["solar_cap"]}
         S_nw = {a: phys_seasonal(np.nan_to_num(nw_base[a], nan=float(np.nanmean(nw_base[a]))))
                 for a in nw_base}
+        RLM = None
+        if rl_on:
+            all_h = np.arange(n)
+            okl = tr & np.isfinite(load_act) & np.isfinite(hdd)
+            bl = np.linalg.lstsq(load_design(hdd[okl], all_h[okl]), load_act[okl], rcond=None)[0]
+            okw = tr & np.isfinite(wind_act) & np.isfinite(rho) & np.isfinite(wcap)
+            aw = float(np.dot(rho[okw] * wcap[okw], wind_act[okw])
+                       / np.dot(rho[okw] * wcap[okw], rho[okw] * wcap[okw]))   # MW per (proxy x GW capacity)
+
+            def rl_gw(hdd_h, rho_h, wcap_h, deficit_h, ref_h, hh, bl=bl, aw=aw):
+                """Residual load in GW for hours hh."""
+                load = load_design(np.nan_to_num(hdd_h), hh) @ bl
+                return (load - aw * rho_h * wcap_h) / 1000 - (ref_h / 1000 - deficit_h)
+
+            rl_tr = rl_gw(hdd, rho, wcap, deficit, nref_v, all_h)
+            okr = tr & np.isfinite(rl_tr)
+            mu, sdv = float(np.mean(rl_tr[okr])), float(np.std(rl_tr[okr]))
+            zlo, zhi = float(np.min((rl_tr[okr] - mu) / sdv)), float(np.max((rl_tr[okr] - mu) / sdv))
+            knots = [float(np.quantile(rl_tr[okr], q)) for q in RL_KNOTS_Q]
+            RLM = {"rl": rl_gw, "rl_tr": rl_tr, "mu": mu, "sd": sdv, "zlo": zlo, "zhi": zhi,
+                   "knots": knots, "aw": aw,
+                   "load_mae": float(np.mean(np.abs(load_design(hdd[okl], all_h[okl]) @ bl
+                                                    - load_act[okl])))}
+
+        def rl_cols(mode, rl):
+            """Residual-load price columns (coefficients bounded >= 0)."""
+            if not mode:
+                return []
+            r = np.nan_to_num(rl, nan=RLM["mu"])
+            if mode == "soft":
+                w_ = RL_SOFT_W
+                return [w_ * np.logaddexp(0.0, (r - k) / w_) for k in RLM["knots"]]
+            z = np.clip((r - RLM["mu"]) / RLM["sd"], RLM["zlo"], RLM["zhi"])
+            return [z] if mode == "lin" else [z, z ** 2, z ** 3]
 
         origins = pd.date_range(m0 + pd.Timedelta(hours=ORIGIN_HOUR),
                                 m1 - pd.Timedelta(hours=1), freq="D", tz="UTC")
@@ -756,6 +835,10 @@ def main() -> None:
             k_nw = {None: 0, "nw": 3, "nwc": 6}[nw_mode]
             nb_f = nb_nn + k_nw
             lo = {nb_f + j: 0.0 for j in range(k_nuc)}   # a deficit cannot lower the price
+            rl_mode = RES_LOAD.get(f)
+            k_rl = {None: 0, "lin": 1, "poly": 3, "soft": 3}[rl_mode]
+            lo.update({nb_f + k_nuc + j: 0.0 for j in range(k_rl)})   # more RL, higher price
+            rl_train = rl_cols(rl_mode, RLM["rl_tr"]) if rl_mode else []
             hi = {I_WIND: 0.0, I_SOLAR: 0.0}
             hi.update({nb_nn + j: 0.0 for j in range(k_nw)})   # neighbour wind lowers the price
             g_tr = np.zeros(n)                          # gate, refined below
@@ -773,7 +856,7 @@ def main() -> None:
                     g_tr = gate(pf.apply_floor(seas + Xb @ cb))
                 for _ in range(GATE_ITERS if nucterm and "gate" in NUC_FORMS[nucterm] else 1):
                     mods = {"one": 1.0, "hdd": hdd, "calm": calm, "gate": g_tr}
-                    X = np.column_stack([Xb] + nuc_columns(nucterm, deficit, mods))
+                    X = np.column_stack([Xb] + nuc_columns(nucterm, deficit, mods) + rl_train)
                     cf = bounded_ridge(X[ok], Y[ok], ALPHA, lo=lo, hi=hi)
                     g_tr = gate(pf.apply_floor(seas + Xb @ cf[:nb_f]))
                 return cf, X, g_tr
@@ -806,9 +889,11 @@ def main() -> None:
                      + ({"nw": [f"nw_{a}" for a in NW_AREAS],
                          "nwc": [f"nw_{a}" for a in NW_AREAS] + [f"nw_{a}*calm" for a in NW_AREAS]}
                         .get(NEIGH_WIND.get(f), []))
-                     + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else []))
+                     + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else [])
+                     + {None: [], "lin": ["rl_z"], "poly": ["rl_z", "rl_z2", "rl_z3"],
+                        "soft": [f"rl_sp{q}" for q in RL_KNOTS_Q]}[rl_mode])
             models[f] = (comp, seas, cf)
-            NBF[f] = (nb_f, nn_cols, nn_q, nw_cols)
+            NBF[f] = (nb_f, nn_cols, nn_q, nw_cols, rl_mode)
             if f in ar_fits:
                 eta = fi - pf.apply_floor(seas + X @ cf)
                 e0, e1 = eta[:-1], eta[1:]
@@ -840,6 +925,8 @@ def main() -> None:
                 prof = prof - prof.mean(axis=2, keepdims=True)
                 LV[f] = (prof, None)
             fitlog[f].append({"month": str(m0.date()), "iters": iters,
+                              "rl": ({k: RLM[k] for k in ("mu", "sd", "knots", "aw", "load_mae")}
+                                     if rl_mode else None),
                               "delta": delta, "P_week_sd": float(np.std(annual_curve(comp))),
                               "coef": dict(zip(names, map(float, cf))),
                               "level_beta": ([float(b) for b in LV[f][0]] if f in LEVEL else None),
@@ -913,7 +1000,7 @@ def main() -> None:
                     yw, ys = rho_h - S["wind"][hh], seff_h - S["solar"][hh]
                 pub = hh - 168 <= p0 + PUBLISHED_AHEAD_H
                 lagv = np.where(pub, np.nan_to_num((fi - seas)[hh - 168]), 0.0)
-                nb_f, nn_cols_f, nn_q, nw_cols_f = NBF[f]
+                nb_f, nn_cols_f, nn_q, nw_cols_f, rl_mode_f = NBF[f]
                 src = np.minimum(day_ord[hh] - 1, day_ord[p0])   # latest published day
                 known = {z: nn_day[z][np.maximum(src, 0)] for z in nn_day}
                 if nn_q > 0:   # ORACLE upper bound only: uses ACTUAL target-day prices
@@ -932,6 +1019,11 @@ def main() -> None:
                 mods = {"one": 1.0, "hdd": wx("hdd", hh), "calm": calm_h,
                         "gate": gate(pf.apply_floor(pre))}
                 cols = nuc_columns(nucterm, d_in, mods)
+                if rl_mode_f:
+                    d_rl = d_in if k != "-" else np.full(len(hh), deficit_trail[p0 - 1])
+                    rl_h = RLM["rl"](wx("hdd", hh), rho_h, np.full(len(hh), wcap[p0]),
+                                     d_rl, np.full(len(hh), nref_v[p0]), hh)
+                    cols = cols + rl_cols(rl_mode_f, rl_h)
                 raw = pf.apply_floor(pre + (np.column_stack(cols) @ cf[nb_f:] if cols else 0.0))
                 if f in LEVEL or f in BLEND:
                     s_h, dt_h = shape_part(ts[hh], comp)
