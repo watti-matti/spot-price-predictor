@@ -254,3 +254,171 @@ def validate(artifact: Mapping[str, Any]) -> None:
             raise ValueError(f"se1 gate parameter {key} missing")
     if g["k"] <= 0:
         raise ValueError("se1 gate k must be positive")
+
+
+# ── Live inputs (v2.22.0 step 3) ──────────────────────────────────────
+
+LOCAL_TZ = "Europe/Helsinki"
+MIN_DAY_HOURS = 20            # a day mean needs at least 20 hourly prices (as in training)
+
+
+def _parse_utc(ts) -> datetime | None:
+    from datetime import timezone
+    try:
+        if isinstance(ts, datetime):
+            d = ts
+        else:
+            d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def hourly_prices(entries: Iterable[Mapping[str, Any]]) -> dict[datetime, float]:
+    """{UTC hour: mean price} from {timestamp, price_eur_mwh} entries
+    (15-minute entries are averaged into their hour, as in training)."""
+    acc: dict[datetime, list[float]] = {}
+    for e in entries or []:
+        t = _parse_utc(e.get("timestamp"))
+        try:
+            v = float(e.get("price_eur_mwh"))
+        except (TypeError, ValueError):
+            continue
+        if t is None or not math.isfinite(v):
+            continue
+        acc.setdefault(t.replace(minute=0, second=0, microsecond=0), []).append(v)
+    return {t: sum(v) / len(v) for t, v in acc.items()}
+
+
+def live_inputs(now: datetime, hours: Sequence[datetime],
+                prices: Mapping[str, Mapping[datetime, float]],
+                weather: Mapping[str, Mapping[datetime, float]],
+                se_out: Sequence[float], se_out_now: float,
+                holidays: set[str]) -> tuple[dict | None, str]:
+    """Design inputs for the forecast hours, from live data.
+
+    now        the forecast origin (UTC)
+    hours      forecast target hours (UTC, after `now`)
+    prices     {"SE1"|"FI"|"SE2"|"SE3": {UTC hour: EUR/MWh}}, at least 8 days back
+    weather    {k: {UTC hour: value}} for k in WX and "ghi"; FI wind proxy and
+               temperature, SE north / SE south / EE the same, ghi in kW/m2. Hours
+               of the origin's local day before `now` count toward its mean.
+    se_out     Swedish nuclear unavailable (GW) at each target hour; se_out_now at `now`
+    holidays   local dates "YYYY-MM-DD" counted as Sundays
+
+    Returns (inputs, "") or (None, reason) when a required input is missing.
+    """
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(LOCAL_TZ)
+    now = _parse_utc(now)
+    hrs = [_parse_utc(h) for h in hours]
+    if now is None or any(h is None for h in hrs) or not hrs:
+        return None, "bad timestamps"
+    local = lambda t: t.astimezone(tz)                         # noqa: E731
+    d0 = local(now).date()
+
+    def midnight_utc(d):
+        return datetime(d.year, d.month, d.day, tzinfo=tz).astimezone(now.tzinfo)
+
+    def day_hours(d):
+        s, e = midnight_utc(d), midnight_utc(d + timedelta(days=1))
+        n = int(round((e - s).total_seconds() / 3600))
+        return [s + timedelta(hours=i) for i in range(n)]
+
+    def day_mean(z, d):
+        vals = [prices.get(z, {}).get(t) for t in day_hours(d)]
+        vals = [v for v in vals if v is not None and math.isfinite(v)]
+        return sum(vals) / len(vals) if len(vals) >= MIN_DAY_HOURS else float("nan")
+
+    def p7(z, d):
+        v = [day_mean(z, d - timedelta(days=i)) for i in range(7)]
+        v = [x for x in v if math.isfinite(x)]
+        return sum(v) / len(v) if len(v) >= 5 else float("nan")
+
+    for z in ("SE1",) + NEAR:
+        if not math.isfinite(day_mean(z, d0)) or not math.isfinite(p7(z, d0)):
+            return None, f"{z} prices: origin day or 7-day history incomplete"
+    a, lvl = day_mean("SE1", d0), p7("SE1", d0)
+    se1 = prices["SE1"]
+
+    lead, lhour, dtype, doy, held_dev, lag, pub = [], [], [], [], [], [], []
+    for t in hrs:
+        lt = local(t)
+        dt_ = lt.date()
+        lead.append((t - now).total_seconds() / 3600.0)
+        lhour.append(lt.hour)
+        doy.append(lt.timetuple().tm_yday)
+        dtype.append(2 if (dt_.isoformat() in holidays or lt.weekday() == 6)
+                     else (1 if lt.weekday() == 5 else 0))
+        src = min(dt_ - timedelta(days=1), d0)
+        off = min(int(round((t - midnight_utc(dt_)).total_seconds() / 3600)), 23)
+        hp = se1.get(midnight_utc(src) + timedelta(hours=off))
+        hm = day_mean("SE1", src)
+        held_dev.append(hp - hm if hp is not None and math.isfinite(hm) else float("nan"))
+        lp = se1.get(t - timedelta(hours=168))
+        pub.append(lp is not None)
+        lag.append(lp - a if lp is not None else 0.0)
+    if not all(math.isfinite(x) for x in held_dev):
+        return None, "SE1 latest published day incomplete"
+
+    wx, wx0 = {}, {}
+    for k in WX + ("ghi",):
+        series = weather.get(k) or {}
+        v = [series.get(t) for t in hrs]
+        if any(x is None or not math.isfinite(x) for x in v):
+            return None, f"weather {k} missing for some forecast hours"
+        wx[k] = np.asarray(v, dtype=float)
+        if k != "ghi":
+            today = [series.get(t) for t in day_hours(d0)]
+            today = [x for x in today if x is not None and math.isfinite(x)]
+            if len(today) < 12:
+                return None, f"weather {k}: origin day too short"
+            wx0[k] = sum(today) / len(today)
+    u = np.asarray(se_out, dtype=float)
+    if u.shape != (len(hrs),) or not np.isfinite(u).all():
+        return None, "Swedish nuclear schedule missing"
+    inp = {"a": a, "lvl": lvl, "lead": np.asarray(lead), "lhour": np.asarray(lhour),
+           "dtype": np.asarray(dtype), "doy": np.asarray(doy), "held_dev": np.asarray(held_dev),
+           "lag": np.asarray(lag), "pub": np.asarray(pub, dtype=bool),
+           "wx": {k: wx[k] for k in WX}, "wx0": wx0, "u_h": u, "u0": float(se_out_now),
+           "ctx": [(day_mean(c, d0) - a, day_mean(c, d0) - p7(c, d0)) for c in NEAR],
+           "ghi": wx["ghi"]}
+    return inp, ""
+
+
+def weather_series(weather_rows: Iterable[Mapping[str, Any]] | None,
+                   neighbour_wind: Mapping[str, Any] | None) -> dict[str, dict[datetime, float]]:
+    """{k: {UTC hour: value}} for k in WX and "ghi" from the live fetches:
+    `fetch_weather()` rows (wind_weighted, temp_weighted, solar_weighted,
+    timestamp) and `fetch_neighbour_wind()` ({"time": [...], area: {"wind",
+    "temp"}}). Wind becomes the training's proxy, irradiance kW/m2."""
+    wx: dict[str, dict[datetime, float]] = {k: {} for k in WX + ("ghi",)}
+    for row in weather_rows or []:
+        t = _parse_utc(row.get("timestamp"))
+        if t is None:
+            continue
+        w, tc = row.get("wind_weighted"), row.get("temp_weighted")
+        if w is not None and tc is not None:
+            wx["w_fi"][t] = float(turbine(w, tc))
+            wx["t_fi"][t] = float(tc)
+        if row.get("solar_weighted") is not None:
+            wx["ghi"][t] = float(row["solar_weighted"]) / 1000.0
+    times = (neighbour_wind or {}).get("time") or []
+    for i, ts in enumerate(times):
+        t = _parse_utc(ts)
+        if t is None:
+            continue
+        for area in AREAS[1:]:
+            v = (neighbour_wind or {}).get(area) or {}
+            try:
+                w, tc = float(v["wind"][i]), float(v["temp"][i])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            if math.isfinite(w) and math.isfinite(tc):
+                wx[f"w_{area}"][t] = float(turbine(w, tc))
+                wx[f"t_{area}"][t] = tc
+    return wx

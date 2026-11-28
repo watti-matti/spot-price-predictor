@@ -153,3 +153,21 @@ def test_se_out_matches_study_on_the_data_store():
                                                 for s, e, mw in zip(g.start, g.stop, g.unavailable_mw)]}
                    for (_, unit), g in k.groupby(["message_id", "unit"])]
         assert np.allclose(T.se_out_gw(entries, list(hrs.to_pydatetime())), dg.se_out_gw(k, hrs))
+
+
+def test_weather_series_from_live_fetches():
+    rows = [{"timestamp": "2026-01-10T00:00+00:00", "wind_weighted": 9.0, "temp_weighted": -5.0,
+             "solar_weighted": 120.0},
+            {"timestamp": "2026-01-10T01:00", "wind_weighted": 3.0, "temp_weighted": -6.0,
+             "solar_weighted": 0.0}]
+    nw = {"time": ["2026-01-10T00:00", "2026-01-10T01:00"],
+          "se_north": {"wind": [10.0, float("nan")], "temp": [-10.0, -11.0]},
+          "se_south": {"wind": [5.0, 6.0], "temp": [0.0, 1.0]},
+          "ee": {"wind": [7.0, 8.0], "temp": [-2.0, -3.0]}}
+    wx = T.weather_series(rows, nw)
+    t0 = datetime(2026, 1, 10, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=1)
+    assert wx["w_fi"][t0] == pytest.approx(float(T.turbine(9.0, -5.0)))
+    assert wx["t_fi"][t1] == -6.0 and wx["ghi"][t0] == pytest.approx(0.12)
+    assert t1 not in wx["w_se_north"] and wx["t_se_south"][t1] == 1.0   # NaN wind dropped
+    assert wx["w_ee"][t1] == pytest.approx(float(T.turbine(8.0, -3.0)))

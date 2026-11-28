@@ -89,7 +89,25 @@
   - The fetch runs whenever the SE1 term is enabled, independent of the old `enable_neighbor_prices` option.
 - **Swedish nuclear:** compute SE3 nuclear unavailability from the existing outage schedule, using the ported `se_out_gw`. The schedule is as published at fetch time, so it is honest at issue time by construction.
 
-### 3. Pipeline (`pipeline.py`)
+### 3. Pipeline (`pipeline.py`) and coordinator: DONE
+
+- **Pipeline:**
+  - `Pipeline(..., se1_mode=)` loads and validates `se1_model_default.json`. A missing or invalid file means mode "off".
+  - `se1_forecast(inputs)` gives the SE1 forecast.
+  - `compute_forecast(..., se1_eur_mwh=, lead_h=)` applies the term after the bias corrector and before the fan chart, and re-applies the floor.
+  - It always reports `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh` and `fi_without_se1_eur_mwh`. Only "on" replaces the point forecast.
+  - The model fingerprint includes the term only in "on" mode, so shadow mode doesn't restart the calibrators.
+- **Coordinator:**
+  - `CONF_SE1_TERM` defaults to "shadow"; the UI comes in step 4.
+  - One price fetch serves both uses: SE2 is added and filtered out of the old neighbour path.
+  - It adds the 9-day FI history and the SE3 outage entries.
+  - `_se1_forecast` builds the inputs with `se1_term.weather_series` and `live_inputs`.
+  - Any missing input switches the term off for the cycle. The reason appears in the `pipeline_se1_*` diagnostics.
+- **Parity:** `tests/test_se1_live_parity.py` replays 8 origins (DST changes, Christmas Eve, Midsummer included) from the data store through `live_inputs`, given only the prices published at each origin. The design equals the study builder's to 1e-9.
+- **Live smoke run (2026-11-28):** the real keyless APIs give a complete input set: 216 h of SE1/SE2/SE3, 239 h of FI, 192 h of weather and 57 SE3 entries. The SE1 forecast and the gate weights are plausible, and the shadow forecast is unchanged.
+- **Gate above 1 at long leads:** the fitted gate weight exceeds 1 at long leads (b0 + b1 = 1.11 at lead 168 h). That is the fitted value, kept as studied.
+
+**The original step:**
 
 - **New module `se1_term.py`:** `se1_forecast(...)` builds the design from the aligned inputs, and `apply(R, S1, lead)` applies the gate.
 - **Order:** it runs **after** the bias corrector and before L4. The floor is re-applied.

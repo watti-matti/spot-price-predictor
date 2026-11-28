@@ -56,6 +56,7 @@ from . import seasonal_decomposition as _sd
 from . import solar_clear_sky as _scs
 from . import price_floor as _pf
 from . import hourly_calibration as _hc
+from . import se1_term as _se1
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +69,12 @@ _CALIBRATOR_STATE_FILES: tuple[str, ...] = (
     "refit_monitor.json",
 )
 FINGERPRINT_FILE = "model_fingerprint.json"
+
+# v2.22.0 FI-SE1 term modes: "off" (not computed), "shadow" (computed and
+# reported beside the forecast, the published forecast is unchanged), "on"
+# (the forecast is FI = R + g (S1 - R)).
+SE1_MODES = ("off", "shadow", "on")
+SE1_ARTIFACT = "se1_model_default.json"
 
 # Default Ridge feature ordering. The shipped artifact's
 # `ridge_features` field is authoritative at runtime — the pipeline
@@ -228,7 +235,8 @@ class Pipeline:
     after the first update.
     """
 
-    def __init__(self, data_dir: Path, storage_dir: Path) -> None:
+    def __init__(self, data_dir: Path, storage_dir: Path,
+                 se1_mode: str = "shadow") -> None:
         self._data_dir    = Path(data_dir)
         self._storage_dir = Path(storage_dir)
         self._storage_dir.mkdir(parents=True, exist_ok=True)
@@ -290,6 +298,18 @@ class Pipeline:
         # so the live fetch uses exactly the sites the model was trained on.
         self._neighbour_wind = self._spike_artifact.get("neighbour_wind") or None
 
+        # v2.22.0: the FI-SE1 term. A missing or invalid artifact disables
+        # it; the forecast is then exactly the v2.21 forecast.
+        self._se1_mode = se1_mode if se1_mode in SE1_MODES else "shadow"
+        self._se1: dict | None = None
+        if self._se1_mode != "off":
+            try:
+                art = self._load_json(self._data_dir / SE1_ARTIFACT)
+                _se1.validate(art)
+                self._se1 = art
+            except Exception as e:                       # noqa: BLE001
+                _LOGGER.warning("pipeline: SE1 term disabled (%s)", e)
+
         # Persisted calibrator state is only meaningful for the model it
         # was learned against; drop it when the model has changed.
         self._model_fingerprint = self._compute_model_fingerprint()
@@ -327,6 +347,17 @@ class Pipeline:
         for artifacts with a neighbour-wind block, else None."""
         nw = self._neighbour_wind
         return dict(nw.get("areas") or {}) if nw else None
+
+    @property
+    def se1_mode(self) -> str:
+        """"off", "shadow" or "on"; "off" also when the artifact is unusable."""
+        return self._se1_mode if self._se1 is not None else "off"
+
+    def se1_forecast(self, inputs: Mapping[str, Any]) -> np.ndarray:
+        """SE1 price forecast (EUR/MWh) from `se1_term.live_inputs` output."""
+        if self._se1 is None:
+            raise RuntimeError("SE1 term not available")
+        return _se1.predict(self._se1["model"], _se1.design(inputs), inputs["a"])
 
     @property
     def model_fingerprint(self) -> str:
@@ -418,6 +449,10 @@ class Pipeline:
                if any(k in self._spike_artifact for k in
                       ("nuclear", "intraday_blend", "capacity_reference"))
                else {}),
+            # v2.22.0: the SE1 term changes the published forecast only
+            # when it is on; shadow mode leaves the fingerprint unchanged.
+            **({"se1": {"model": self._se1["model"], "gate": self._se1["gate"]}}
+               if self.se1_mode == "on" else {}),
         }, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -894,6 +929,8 @@ class Pipeline:
         solar_capacity_mw: np.ndarray | float | None = None,
         nuclear_deficit_gw: np.ndarray | float | None = None,
         neighbour_wind: Mapping[str, Mapping[str, np.ndarray]] | None = None,
+        se1_eur_mwh: np.ndarray | None = None,
+        lead_h: np.ndarray | None = None,
     ) -> dict[str, np.ndarray]:
         """Compute the hourly forecast.
 
@@ -928,6 +965,10 @@ class Pipeline:
                 `neighbour_wind_areas`). Used only by artifacts with a
                 `neighbour_wind` block; a missing area means seasonal-normal
                 wind there.
+            se1_eur_mwh / lead_h: v2.22.0 SE1 price forecast and hours from
+                the origin for each forecast hour (`se1_forecast`). With the
+                term in "on" mode the point forecast becomes
+                R + g (S1 - R); in "shadow" mode it is only reported.
 
         Returns:
             Dict with keys:
@@ -1009,6 +1050,22 @@ class Pipeline:
             "ar_eur_mwh": ar_corr,
             "bias_eur_mwh": float(bias),
         }
+
+        # v2.22.0 FI-SE1 term, after the bias corrector and before L4
+        # (studies/results/step3_fi_se1_asym.md). The calibrators keep
+        # learning from the model-only forecast, as in the study.
+        if (self._se1 is not None and se1_eur_mwh is not None and lead_h is not None
+                and np.shape(se1_eur_mwh) == (n,) and np.shape(lead_h) == (n,)):
+            fi_se1, g = _se1.apply_term(mean_corrected, se1_eur_mwh, lead_h, self._se1["gate"])
+            fi_se1 = _pf.apply_floor(fi_se1, floor=floor)
+            out["se1_eur_mwh"] = np.asarray(se1_eur_mwh, dtype=float)
+            out["se1_weight"] = g
+            out["fi_with_se1_eur_mwh"] = fi_se1
+            out["fi_without_se1_eur_mwh"] = mean_corrected
+            out["se1_mode"] = self._se1_mode
+            if self._se1_mode == "on":
+                mean_corrected = fi_se1
+                out["mean_eur_mwh"] = mean_corrected
 
         if enable_fan_chart:
             fan = self._sample_fan_chart(mean_corrected)
