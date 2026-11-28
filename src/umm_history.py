@@ -102,3 +102,60 @@ def unavailable_mw(known: pd.DataFrame, hours: pd.DatetimeIndex, area: str) -> n
     for v in per_unit.values():
         out += v
     return out
+
+
+def fetch_transmission(start: datetime, end: datetime, chunk_days: int = 31,
+                       sleep_s: float = 0.3) -> pd.DataFrame:
+    """Transmission unavailability (messageType 3), every message version.
+
+    One row per (message version, border direction, time period). The
+    direction is from `from_area` to `to_area` (the message's in/out area
+    names, matching its "A -> B" unit name).
+    """
+    rows, t = [], start
+    while t < end:
+        u = min(end, t + timedelta(days=chunk_days))
+        skip = 0
+        while True:
+            params = {"limit": PAGE, "skip": skip, "includeOutdated": "true",
+                      "messageTypes": [3],
+                      "publicationStartDate": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "publicationStopDate": u.strftime("%Y-%m-%dT%H:%M:%SZ")}
+            for attempt in range(6):
+                try:
+                    r = requests.get(UMM_URL, params=params, timeout=90,
+                                     headers={"Accept": "application/json"})
+                    r.raise_for_status()
+                    d = r.json()
+                    break
+                except Exception:                       # noqa: BLE001
+                    time.sleep(5 * (attempt + 1))
+            else:
+                raise RuntimeError(f"UMM fetch failed for {t.date()}..{u.date()}")
+            items = d.get("items", [])
+            for it in items:
+                for tu in it.get("transmissionUnits") or []:
+                    for tp in tu.get("timePeriods") or []:
+                        rows.append({
+                            "message_id": it.get("messageId"),
+                            "version": it.get("version"),
+                            "published": it.get("publicationDate"),
+                            "event_status": it.get("eventStatus"),
+                            "unavailability_type": it.get("unavailabilityType"),
+                            "unit": tu.get("name"),
+                            "from_area": tu.get("inAreaName"), "to_area": tu.get("outAreaName"),
+                            "installed_mw": tu.get("installedCapacity"),
+                            "unavailable_mw": tp.get("unavailableCapacity"),
+                            "available_mw": tp.get("availableCapacity"),
+                            "start": tp.get("eventStart"), "stop": tp.get("eventStop")})
+            skip += len(items)
+            if not items or skip >= d.get("total", 0):
+                break
+            time.sleep(sleep_s)
+        t = u
+    df = pd.DataFrame(rows)
+    if len(df):
+        for c in ("published", "start", "stop"):
+            df[c] = pd.to_datetime(df[c], utc=True, format="ISO8601")
+        df = df.drop_duplicates()
+    return df

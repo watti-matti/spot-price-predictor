@@ -4,6 +4,8 @@
   ENTSO-E A65  load: day-ahead forecast (A01) and realised (A16)
   ENTSO-E A72  hydro reservoir filling (SE, NO zones)
   Nord Pool UMM nuclear unavailability, every message version (keyless)
+  Nord Pool UMM transmission unavailability, every message version (keyless)
+  ENTSO-E A11  realised physical flows on the Finnish borders
 
 The ENTSO-E key is read from a local env file into this process only and
 is never printed. Output: <out>/market_*.parquet (gitignored data_store).
@@ -29,6 +31,7 @@ from src import umm_history as um     # noqa: E402
 
 PRICE_ZONES = ("SE1", "SE2", "SE3", "SE4", "EE", "LV", "LT", "DE_LU", "PL", "NO4", "DK1")
 LOAD_ZONES = ("FI", "SE1", "SE2", "SE3", "SE4", "EE")
+FLOW_BORDERS = (("SE1", "FI"), ("NO4", "FI"), ("FI", "EE"), ("SE3", "FI"))
 RESERVOIR_ZONES = ("SE1", "SE2", "SE3", "SE4", "NO1", "NO2", "NO3", "NO4", "NO5", "FI")
 
 
@@ -99,6 +102,17 @@ def main() -> None:
         m.to_parquet(args.out / "market_umm_nuclear.parquet")
         print(f"  umm: {len(m):,} rows, {m['message_id'].nunique():,} messages, "
               f"areas {sorted(m['area'].dropna().unique())}", flush=True)
+    if "umm_tx" in only:
+        print("UMM transmission messages", flush=True)
+        m = um.fetch_transmission(start - pd.Timedelta(days=120), end)
+        m.to_parquet(args.out / "market_umm_transmission.parquet")
+        print(f"  umm_tx: {len(m):,} rows, {m['message_id'].nunique():,} messages", flush=True)
+    if "flows" in only:
+        print("A11 physical flows", flush=True)
+        pairs = [(a, b) for a, b in FLOW_BORDERS] + [(b, a) for a, b in FLOW_BORDERS]
+        save(many([f"{a}>{b}" for a, b in pairs],
+                  lambda cl, ab: cl.physical_flows(*ab.split(">"), start, end)),
+             args.out, "flows")
     print(f"ENTSO-E requests: {sum(c.requests_made for c in clients)}")
 
 

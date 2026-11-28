@@ -176,3 +176,11 @@ class EntsoeClient:
         """A72 hydro reservoir filling, MWh at each week start."""
         return self._chunked({"documentType": "A72", "processType": "A16",
                               "in_Domain": ZONES[zone]}, "quantity", start, end, days=380)
+
+    def physical_flows(self, from_zone: str, to_zone: str, start: datetime,
+                       end: datetime) -> pd.Series:
+        """A11 realised cross-border physical flow from_zone -> to_zone, hourly mean MW."""
+        s = self._chunked({"documentType": "A11", "out_Domain": ZONES[from_zone],
+                           "in_Domain": ZONES[to_zone]}, "quantity", start, end)
+        return s.resample("1h").mean() if len(s) else s
+
