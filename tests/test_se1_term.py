@@ -1,0 +1,105 @@
+"""Tests for custom_components/spot_price_predictor/se1_term.py (v2.22.0)."""
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "custom_components" / "spot_price_predictor"))
+import se1_term as T  # noqa: E402
+
+ART = REPO / "custom_components" / "spot_price_predictor" / "data" / "se1_model_default.json"
+GATE = {"c": 15.0, "k": 10.0, "b0": 0.5, "b1": 0.6}
+
+
+def _inputs(H: int = 170, seed: int = 0) -> dict:
+    rng = np.random.default_rng(seed)
+    lead = np.arange(1, H + 1)
+    lhour = (lead + 8) % 24
+    return {"a": 40.0, "lvl": 45.0, "lead": lead, "lhour": lhour,
+            "dtype": np.where((lead // 24) % 7 == 5, 1, 0), "doy": 330 + lead // 24,
+            "held_dev": rng.normal(0, 5, H), "lag": rng.normal(0, 10, H), "pub": lead < 30,
+            "wx": {k: rng.uniform(0.1, 0.9, H) if k.startswith("w") else rng.normal(-3, 4, H) for k in T.WX},
+            "wx0": {k: 0.4 if k.startswith("w") else -2.0 for k in T.WX},
+            "u_h": np.full(H, 1.4), "u0": 1.1,
+            "ctx": [(5.0, -2.0), (1.0, 0.5), (12.0, 3.0)],
+            "ghi": np.clip(rng.normal(0.05, 0.05, H), 0, None)}
+
+
+def test_design_matches_feature_names():
+    X = T.design(_inputs())
+    assert X.shape == (170, len(T.feature_names()))
+    assert np.isfinite(X).all()
+
+
+def test_lag_only_where_published():
+    inp = _inputs()
+    X = T.design(inp)
+    j = T.feature_names().index("lag168")
+    assert np.all(X[~inp["pub"], j] == 0.0)
+    assert np.allclose(X[inp["pub"], j], inp["lag"][inp["pub"]])
+
+
+def test_shipped_artifact_validates_and_predicts():
+    art = json.loads(ART.read_text(encoding="utf-8"))
+    T.validate(art)
+    s1 = T.predict(art["model"], T.design(_inputs()), 40.0)
+    assert s1.shape == (170,) and np.isfinite(s1).all()
+    assert -100 < s1.mean() < 300
+
+
+def test_gate_fades_when_fi_well_above_se1():
+    lead = np.full(4, 24)
+    R = np.array([50.0, 50.0, 100.0, 200.0])
+    S1 = np.array([50.0, 60.0, 50.0, 50.0])
+    g = T.gate_weight(R, S1, lead, GATE)
+    assert g[1] > g[0] > g[2] > g[3] >= 0
+    assert g[3] < 1e-5                       # 150 EUR/MWh above SE1: no pull
+    full = GATE["b0"] + GATE["b1"] * 24 / 168
+    assert g[1] < full and g[1] > 0.9 * full  # SE1 above FI: near full weight
+
+
+def test_gate_is_smooth():
+    x = np.linspace(-50, 80, 400)
+    g = T.gate_weight(x, np.zeros_like(x), np.full_like(x, 48), GATE)
+    assert np.all(np.diff(g) <= 1e-12)       # monotone in R - S1
+    assert np.max(np.abs(np.diff(g))) < 0.02  # no jumps
+
+
+def test_apply_term_keeps_r_without_se1():
+    R = np.array([30.0, 80.0, 120.0])
+    S1 = np.array([np.nan, 70.0, np.nan])
+    fi, g = T.apply_term(R, S1, np.array([10, 20, 30]), GATE)
+    assert fi[0] == 30.0 and fi[2] == 120.0 and g[0] == 0.0
+    assert 70.0 < fi[1] < 80.0
+
+
+def test_gate_design_matches_gate_weight():
+    rng = np.random.default_rng(1)
+    R, S1 = rng.normal(60, 30, 50), rng.normal(50, 20, 50)
+    lead = rng.integers(1, 170, 50)
+    Xg = T.gate_design(R, S1, lead, GATE["c"], GATE["k"])
+    via_design = R + Xg @ np.array([GATE["b0"], GATE["b1"]])
+    via_apply, _ = T.apply_term(R, S1, lead, GATE)
+    assert np.allclose(via_design, via_apply)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda a: a.update(spec_version=99),
+    lambda a: a["feature_names"].pop(),
+    lambda a: a["model"]["coef"].pop(),
+    lambda a: a["gate"].pop("b1"),
+    lambda a: a["gate"].update(k=0.0),
+    lambda a: a["model"]["mu"].__setitem__(0, float("nan")),
+])
+def test_validate_rejects_broken_artifacts(mutate):
+    art = json.loads(ART.read_text(encoding="utf-8"))
+    bad = copy.deepcopy(art)
+    mutate(bad)
+    with pytest.raises(ValueError):
+        T.validate(bad)

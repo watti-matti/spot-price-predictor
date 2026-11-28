@@ -61,7 +61,7 @@ def test_atomic_write_json_leaves_no_partial_file_on_failure(
 
 
 def test_retrain_all_default_layers_constant() -> None:
-    assert retrain.ALL_LAYERS == ("seasonal", "spike", "solar")
+    assert retrain.ALL_LAYERS == ("seasonal", "spike", "solar", "se1")
 
 
 def test_retrain_all_unknown_layer_returns_error(tmp_path: Path) -> None:

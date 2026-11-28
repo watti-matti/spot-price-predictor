@@ -50,7 +50,19 @@
   - otherwise the live source is added (NO4 from Nord Pool's public price API; the reservoir only if a keyless source exists)
 - **Also check:** the gate parameters (c, k) chosen on the reduced model, still on the selection window only.
 
-### 1. An offline builder and artifact
+### 1. An offline builder and artifact: DONE
+
+- **Design module:** `custom_components/spot_price_predictor/se1_term.py` is a pure numpy module holding the design, ridge fit, prediction, gate, apply and validate functions. The builder and the integration share it.
+- **Builder:** `studies/build_se1_model.py` builds the design inputs from the data store.
+  - Check: with `--check-month 2026-10` it reproduces the study's walk-forward SE1 forecasts to 8.5e-14 EUR/MWh over 4,805 hours.
+- **Artifact:** `data/se1_model_default.json` has 154 features, trained on 2023-01-15 … 2026-11.
+  - Gate: c = 15, k = 10, b0 = 0.498 and b1 = 0.612, fitted on 135,160 walk-forward rows from 2024-07.
+- **Retraining:** `retrain.py` gains layer `se1`.
+  - It refits the ridge and **keeps the installed gate**, because the gate needs the walk-forward study rows.
+  - To refit the gate, run the builder after the study scripts.
+- **Tests:** `tests/test_se1_term.py` covers the design shape, the published-lag rule, the shipped artifact, the gate shape and smoothness, the fallback, the gate design against the gate weight, and the validator.
+
+**The original step:**
 
 - **Builder:** `studies/build_se1_model.py` trains the SE1 ridge (the chosen feature set, the same code path as the study's `+near+shape` design) and fits b0 and b1 of the gate on the recipe + L3 rows.
 - **Artifact:** `data/se1_model_default.json`, holding:

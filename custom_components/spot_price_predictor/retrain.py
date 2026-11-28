@@ -5,6 +5,8 @@ Single entry point that refits every artifact the prediction pipeline depends on
   L1 seasonal      → data/seasonal_components_default.json  } one model, refitted
   L2+L3+L4 spike   → data/spike_model_default.json          } together (v2.20.0)
   L4 solar sub-model → data/solar_submodel_default.json   (optional)
+  SE1 term (v2.22) → data/se1_model_default.json          (SE1 price ridge; the
+                                                           FI-SE1 gate is kept)
 
 The seasonal + spike model is trained by
 `studies/build_weather_free_model.py` from the parquets in `data_store/`,
@@ -43,7 +45,7 @@ from typing import Any, Iterable
 _LOGGER = logging.getLogger(__name__)
 
 # Layers retrainable
-ALL_LAYERS = ("seasonal", "spike", "solar")
+ALL_LAYERS = ("seasonal", "spike", "solar", "se1")
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
@@ -235,6 +237,32 @@ def retrain_solar_submodel(
     }
 
 
+def retrain_se1(repo_root: Path, data_dir: Path,
+                data_store: Path | None = None) -> dict:
+    """Refit the v2.22.0 SE1 price model from the data store.
+
+    The ridge is refitted on every 06 UTC origin from 2023-01-15; the FI-SE1
+    gate (c, k, b0, b1) is KEPT from the installed artifact. Refitting the
+    gate needs walk-forward SE1 and FI rows from the studies: run
+    `python studies/build_se1_model.py` after the study scripts (see
+    docs/PLAN_SE1_TERM.md). Producer: studies/build_se1_model.py.
+    """
+    _ensure_repo_imports(repo_root)
+    import build_se1_model as bsm
+    import se1_term
+
+    store = Path(data_store) if data_store else repo_root / "data_store"
+    path = data_dir / "se1_model_default.json"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} missing: build it with studies/build_se1_model.py")
+    gate = json.loads(path.read_text(encoding="utf-8"))["gate"]
+    art = bsm.build(store, gate=gate, log=_LOGGER.info)
+    se1_term.validate(art)
+    _atomic_write_json(path, art)
+    return {"layer": "se1", "artifact": str(path), "train_window": art["train_window"],
+            "feature_count": len(art["feature_names"]), "gate": gate}
+
+
 # ── Orchestrator ───────────────────────────────────────────────────
 
 
@@ -251,8 +279,8 @@ def retrain_all(
             Defaults to two levels up from this module.
         data_dir: directory where artifact JSON files live. Defaults
             to `custom_components/spot_price_predictor/data/`.
-        layers: subset of `("seasonal", "spike", "solar")` to refit.
-            Defaults to all three.
+        layers: subset of `("seasonal", "spike", "solar", "se1")` to refit.
+            Defaults to all four.
         fingrid_api_key: needed for the solar layer only. Falls back
             to `FINGRID_API_KEY` env var.
 
@@ -276,6 +304,8 @@ def retrain_all(
                 if model_result is None:
                     model_result = retrain_model(repo_root, data_dir)
                 results[layer] = {**model_result, "layer": layer}
+            elif layer == "se1":
+                results[layer] = retrain_se1(repo_root, data_dir)
             elif layer == "solar":
                 results[layer] = retrain_solar_submodel(
                     repo_root, data_dir, fingrid_api_key)
