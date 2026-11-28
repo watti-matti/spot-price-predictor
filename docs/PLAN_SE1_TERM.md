@@ -135,7 +135,23 @@
   - In shadow mode the published forecast is R, and the attributes carry what the term would have issued.
   - `price_forecast_verifier` scores both against the actual prices.
 
-### 5. Tests
+### 5. Tests: DONE
+
+New SE1 test files and what they cover:
+
+| test file | covers |
+|---|---|
+| `test_se1_term.py` | design, artifact, gate, fallback, Swedish outages (study parity on the data store), weather conversion |
+| `test_se1_fetch.py` | SE2 prices; FI and SE3 from one UMM request |
+| `test_se1_live_parity.py` | live inputs equal the study's at 8 replayed origins |
+| `test_se1_shadow.py` | live score; issued SE1 fields |
+| `test_se1_coordinator_wiring.py` | `known_prices.shown_forecast` (a published hour shows SE1 values only as issued), plus source guards for the coordinator wiring, which needs HA to import |
+| `test_pipeline.py` | shadow / on / off, fingerprint only when on, missing artifact |
+
+- **Dashboard example:** `docs/yaml_examples/se1_term_card.yaml` shows the shadow-score table and a chart of FI with and without the term, SE1 and the published price. It passes the dashboard lint.
+- **Full suite:** 788 passed, 5 skipped.
+
+**The original step:**
 
 - **Parity:** like `test_harness_production_parity.py`. For replayed origins from the data store, the integration's S1 and gated FI must match the study rows within 0.01 EUR/MWh.
 - **Unit tests:** gate shape (g → 0 as R − S1 grows, full weight near zero), fallback when inputs are missing, NO4 / SE2 alignment by timestamp, and the SE3 outage reconstruction against `diag_se_nuclear_outages.se_out_gw`.

@@ -2303,11 +2303,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             origin = "issued"
             if known is not None:
                 kept = self._issued.get(key) if (self._issued and key) else None
-                # A published hour shows SE1 fields only as they were issued
-                fc = {k: v for k, v in current.items() if k not in _kp.SE1_FIELDS}
-                if kept and "spot_eur_mwh" in kept:
-                    fc = {**fc, **{k: v for k, v in kept.items()
-                                   if k in _kp.ISSUED_FIELDS}}
+                # Issued values win; SE1 fields are shown only as issued
+                fc, was_issued = _kp.shown_forecast(current, kept)
+                if was_issued:
                     f["forecast_issued_at"] = kept.get("issued_at")
                 else:
                     origin = "recomputed"

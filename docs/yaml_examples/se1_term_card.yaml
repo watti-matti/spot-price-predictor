@@ -1,0 +1,74 @@
+# ============================================================
+# FI-SE1 price coupling (v2.22.0) — shadow score and forecast
+# ============================================================
+#
+# Paste as a card: Edit dashboard → Add Card → Manual → paste the
+# `type: vertical-stack` block below.
+#
+# Reads `sensor.spot_price_predictor_price_forecast`:
+#   se1_term   {mode, applied, reason, score}
+#              score: the daily 06 UTC forecast WITH and WITHOUT the term,
+#              both as issued, against the published price; per segment
+#              {hours, mae_without, mae_with, change_pct, bias_without, bias_with}
+#              for all, top (published >= 123.5 EUR/MWh) and lead_day_1..7
+#   forecast   rows with se1_eur_mwh, se1_weight, fi_with_se1_eur_mwh,
+#              fi_without_se1_eur_mwh (while the term runs)
+#
+# In shadow mode the published forecast is fi_without_se1. Switch the
+# option to "on" only when the score agrees with the study: all hours better
+# and the top hours no more than 2 % worse (docs/PLAN_SE1_TERM.md, step 6).
+#
+# Required HACS frontend card: apexcharts-card (the chart).
+# ============================================================
+
+type: vertical-stack
+cards:
+  - type: markdown
+    title: FI-SE1 coupling
+    content: >
+      {% set t = state_attr('sensor.spot_price_predictor_price_forecast', 'se1_term') or {} %}
+      {% set s = t.score or {} %}
+      **Mode:** {{ t.mode }} · **this update:** {{ 'applied' if t.applied else 'not applied' }}
+      {%- if t.reason %} ({{ t.reason }}){% endif %}
+
+      Scored since {{ s.since or '—' }}, {{ s.pending_days or 0 }} forecast day(s) still maturing.
+
+      | segment | hours | MAE without | MAE with | change |
+      |---|--:|--:|--:|--:|
+      {%- for seg in ['all', 'top', 'lead_day_1', 'lead_day_2', 'lead_day_3', 'lead_day_4', 'lead_day_5', 'lead_day_6', 'lead_day_7'] %}
+      {%- set r = s[seg] or {} %}
+      | {{ seg }} | {{ r.hours or 0 }} | {{ r.mae_without or '—' }} | {{ r.mae_with or '—' }} | {{ r.change_pct if r.change_pct is not none else '—' }} % |
+      {%- endfor %}
+
+  - type: custom:apexcharts-card
+    header:
+      show: true
+      title: FI forecast with and without the SE1 term (EUR/MWh)
+    graph_span: 7d
+    span:
+      start: hour
+    series:
+      - entity: sensor.spot_price_predictor_price_forecast
+        name: FI without the term
+        data_generator: |
+          return (entity.attributes.forecast || [])
+            .filter(f => f.fi_without_se1_eur_mwh !== undefined)
+            .map(f => [new Date(f.timestamp).getTime(), f.fi_without_se1_eur_mwh]);
+      - entity: sensor.spot_price_predictor_price_forecast
+        name: FI with the term
+        data_generator: |
+          return (entity.attributes.forecast || [])
+            .filter(f => f.fi_with_se1_eur_mwh !== undefined)
+            .map(f => [new Date(f.timestamp).getTime(), f.fi_with_se1_eur_mwh]);
+      - entity: sensor.spot_price_predictor_price_forecast
+        name: SE1 forecast
+        data_generator: |
+          return (entity.attributes.forecast || [])
+            .filter(f => f.se1_eur_mwh !== undefined)
+            .map(f => [new Date(f.timestamp).getTime(), f.se1_eur_mwh]);
+      - entity: sensor.spot_price_predictor_price_forecast
+        name: Published
+        data_generator: |
+          return (entity.attributes.forecast || [])
+            .filter(f => f.published_spot_eur_mwh !== undefined)
+            .map(f => [new Date(f.timestamp).getTime(), f.published_spot_eur_mwh]);
