@@ -53,10 +53,14 @@ def main() -> None:
     ap.add_argument("--data-store", type=Path, default=REPO / "data_store")
     ap.add_argument("--neighbour-col", default="m:+near+shape")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
+    ap.add_argument("--neighbour-rows", type=Path,
+                    default=REPO / "studies/results/exp_neighbour_hourly_ablation_rows.parquet")
+    ap.add_argument("--tag", default="")
     args = ap.parse_args()
 
     idx = W.load_frame(args.data_store).index
-    A = pd.read_parquet(REPO / "studies/results/exp_neighbour_hourly_ablation_rows.parquet")
+    A = pd.read_parquet(args.neighbour_rows)
+    print(f"SE1 forecasts: {args.neighbour_rows.name} [{args.neighbour_col}]")
     R = pd.read_parquet(REPO / "studies/results/exp_weather_free_l1_nf_rows.parquet")
     S1 = A[(A.zone == "SE1") & ~A.known.values][["o", "t", args.neighbour_col]].rename(
         columns={args.neighbour_col: "S1"})
@@ -141,9 +145,9 @@ def main() -> None:
         print(f"\nCHOICE vs {base_name} (selection window, peak guard): {best} -> holdout "
               + ", ".join(f"{s} {h[s]['change_pct']:+.1f}% (t {h[s]['dm_t']:+.1f})"
                           for s in ("all", "winter", "top-10 %", "lead day 1")))
-    p = args.out / "exp_fi_se1_asym.json"
+    p = args.out / f"exp_fi_se1_asym{args.tag}.json"
     p.write_text(json.dumps({"windows": res, "choice": choice}, indent=1))
-    S.drop(columns=["ts"]).to_parquet(args.out / "exp_fi_se1_asym_rows.parquet")
+    S.drop(columns=["ts"]).to_parquet(args.out / f"exp_fi_se1_asym{args.tag}_rows.parquet")
     print(f"wrote {p}")
 
 

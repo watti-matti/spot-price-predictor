@@ -1,0 +1,100 @@
+# Plan: the FI–SE1 term in the integration (v2.22.0)
+
+**What ships:**
+
+    FI = R + (b0 + b1·lead/168) · logistic((c − (R − S1)) / k) · (S1 − R)
+
+- **R** is today's final point forecast: L1 + L2 + L3, the floor, then the per-hour bias corrector.
+- **S1** is a new hourly SE1 price forecast (the `+near+shape` model).
+- **c = 15 EUR/MWh, k = 10.** b0 and b1 are fitted offline and shipped in the artifact.
+
+**Study evidence** (`studies/results/step3_fi_se1_asym.md`), holdout 2025-07 … 2026-11 against production:
+- all hours −5.2 % (DM t 8.3), winter −4.7 %
+- all lead days 4–8 % better
+- top-10 % hours +1.8 %, within the peak guard
+
+## What the SE1 model needs live
+
+| input | in the study | live today | gap |
+|---|---|---|---|
+| SE1 price history (origin day, 7-day mean, held hourly shape, last week) | data store | elprisetjustnu, 8 days back | none |
+| connected zones' latest day mean and 7-day change: FI, SE2, SE3, NO4 | data store | FI, SE3 yes; SE2 not fetched; **NO4 not available** (elprisetjustnu is Sweden only) | add SE2 (same API); **NO4 dropped** (step 0) |
+| weather as issued, by lead: wind proxy and temperature for FI, SE north, SE south, EE | `*_weather_issued` | FI from the weather fetch; SE north, SE south and EE from `fetch_neighbour_wind` (v2.21, same sites and weights) | check the areas and weighting match the data store exactly |
+| FI solar (ghi) as issued, × 6-hour blocks | `fi_weather_issued` | FI weather fetch | none |
+| Swedish nuclear out at the target hour, UMM SE3 as known | `market_umm_nuclear` | `fetch_nuclear_outage_schedule` fetches nuclear messages for every area | port `se_out_gw` (the reactor, generator and unit maps) into the integration |
+| SE1+SE2 reservoir, at least 7 days old | ENTSO-E A72 | **not available**: needs an ENTSO-E key, and the integration has only a Fingrid key | **dropped** (step 0) |
+| calendar (local hour × day type, annual) | yes | yes | none |
+
+## Steps
+
+### 0. Settle the live feature set in the study (before any integration code): DONE
+
+**Result** (`studies/results/step3_se1_live_features.md`): both NO4 and the reservoir are dropped.
+- Without them, the gated FI term on the holdout is −5.1 % (t 7.6) with winter −4.6 % and top-10 % +1.8 %, against −5.2 % with both.
+- The gate stays at c = 15, k = 10.
+- **Caveat:** without the reservoir, the selection-window winter (January–February 2025) is weaker for SE1 itself. The holdout winters show no such effect.
+
+**Live feature set:**
+- SE1, FI, SE2 and SE3 prices
+- the FI, SE north, SE south and EE weather as issued
+- FI solar
+- Swedish nuclear unavailability (UMM)
+- calendar
+
+**The original step:**
+
+- **Refit the SE1 model without NO4 and without the reservoir,** one at a time and together.
+- **Re-score the gated term on both windows.**
+- **Decision rule:**
+  - an input is dropped if dropping it costs less than 0.5 % on all hours and doesn't move the top-10 % hours by more than 1 %
+  - otherwise the live source is added (NO4 from Nord Pool's public price API; the reservoir only if a keyless source exists)
+- **Also check:** the gate parameters (c, k) chosen on the reduced model, still on the selection window only.
+
+### 1. An offline builder and artifact
+
+- **Builder:** `studies/build_se1_model.py` trains the SE1 ridge (the chosen feature set, the same code path as the study's `+near+shape` design) and fits b0 and b1 of the gate on the recipe + L3 rows.
+- **Artifact:** `data/se1_model_default.json`, holding:
+  - the feature spec and ridge coefficients
+  - the NEAR zone list and the gate (c, k, b0, b1)
+  - the train window and a data-store snapshot hash
+- **Retraining:** `retrain.py` gains an SE1 layer, refitted together with the spike model, because the gate depends on R.
+
+### 2. Data fetches in `api_client.py`
+
+- **Prices:** add SE2 to `fetch_neighbor_prices`.
+  - The 8-day history is enough for the 7-day features.
+  - The fetch runs whenever the SE1 term is enabled, independent of the old `enable_neighbor_prices` option.
+- **Swedish nuclear:** compute SE3 nuclear unavailability from the existing outage schedule, using the ported `se_out_gw`. The schedule is as published at fetch time, so it is honest at issue time by construction.
+
+### 3. Pipeline (`pipeline.py`)
+
+- **New module `se1_term.py`:** `se1_forecast(...)` builds the design from the aligned inputs, and `apply(R, S1, lead)` applies the gate.
+- **Order:** it runs **after** the bias corrector and before L4. The floor is re-applied.
+- **Learning stays as studied:** the bias corrector and DtACI keep learning from their current inputs, so the term is evaluated exactly as in the study.
+- **Fallback:** if any SE1 input is missing or stale, the term is off (g = 0) and the forecast equals today's. A warning is logged and a sensor attribute shows why.
+- **Model hash:** the artifact's hash joins the model hash, so the fan-chart and D(k) DtACI bundles restart when the term changes the residuals. As at every release, this costs a short warm-up.
+
+### 4. Transparency (`sensor.py`)
+
+- **Forecast rows:** each row gains `se1_forecast`, `se1_weight` (g) and `fi_without_se1` (R). The issued forecast is shown beside the actual price, as now. Nothing is blended after the fact.
+- **Config option:** `se1_term` is off / shadow / on, and the default is **shadow** for the first release.
+  - In shadow mode the published forecast is R, and the attributes carry what the term would have issued.
+  - `price_forecast_verifier` scores both against the actual prices.
+
+### 5. Tests
+
+- **Parity:** like `test_harness_production_parity.py`. For replayed origins from the data store, the integration's S1 and gated FI must match the study rows within 0.01 EUR/MWh.
+- **Unit tests:** gate shape (g → 0 as R − S1 grows, full weight near zero), fallback when inputs are missing, NO4 / SE2 alignment by timestamp, and the SE3 outage reconstruction against `diag_se_nuclear_outages.se_out_gw`.
+- **Undefined names and dashboard example tests:** update for the new attributes.
+
+### 6. Release
+
+- **v2.22.0:** release notes with the study table, and the README / TECHNICAL_GUIDE section on the term.
+- **Shadow period:** at least four weeks in shadow mode on the live Home Assistant, compared by the verifier.
+- **Switch to on** only if the live result agrees with the study: overall better, and the top-10 % hours no worse than +2 %.
+
+## Not in this release
+
+- The SE3 and EE models stay study-only. Estonia takes Finland's price, and SE3 reaches Finland only through SE1.
+- The transmission UMM and capacity data are not wired. They may matter for rare long outages of Aurora, Fenno-Skan or Estlink; that would be evaluated separately, by sections known at the origin.
+- The plan's winter (−10 %) and top-10 % (−15 %) targets are not reached by this term. They need the Finnish recipe's level in tight hours.

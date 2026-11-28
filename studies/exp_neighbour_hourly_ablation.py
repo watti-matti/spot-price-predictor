@@ -85,13 +85,22 @@ def turbine(w, t):
 
 
 def main() -> None:
+    global ZONES
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-store", type=Path, default=REPO / "data_store")
     ap.add_argument("--eval-start", default="2024-07-01")
     ap.add_argument("--out", type=Path, default=REPO / "studies" / "results")
     ap.add_argument("--tag", default="")
     ap.add_argument("--variants", default=",".join(VARIANTS))
+    ap.add_argument("--zones", default=",".join(ZONES))
+    ap.add_argument("--near-drop", default="", help="connected zones to leave out, e.g. NO4")
+    ap.add_argument("--no-reservoir", action="store_true", help="leave out the SE1+SE2 reservoir terms")
     args = ap.parse_args()
+    ZONES = tuple(args.zones.split(","))
+    drop = set(filter(None, args.near_drop.split(",")))
+    near = {z: tuple(c for c in NEAR[z] if c not in drop) for z in NEAR}
+    print(f"zones {ZONES}; connected zones {[(z, near[z]) for z in ZONES]}; "
+          f"reservoir {'off' if args.no_reservoir else 'on'}", flush=True)
     st = args.data_store
     eval_start = pd.Timestamp(args.eval_start, tz="UTC")
     variants = {v: VARIANTS[v] for v in args.variants.split(",")}
@@ -199,10 +208,11 @@ def main() -> None:
             base = np.column_stack(
                 [LD * (lvl - a), held_dev, held_dev * decay, lag, pub.astype(float)]
                 + [wxh[k] for k in WX] + dwx_
-                + [u_h, du, np.full(H, resv), np.full(H, resv) * np.cos(th[hs])]
+                + [u_h, du] + ([] if args.no_reservoir else
+                               [np.full(H, resv), np.full(H, resv) * np.cos(th[hs])])
                 + [x * sc for x in dwx_] + [u_h * sc, du * sc] + [cal])
             ctx = []
-            for c in NEAR[z]:
+            for c in near[z]:
                 d_c = dm[c][d0] - a
                 ch7 = dm[c][d0] - p7[c][d0]
                 ctx += [np.full(H, d_c), np.full(H, d_c) * slow, np.full(H, ch7) * slow]
