@@ -55,7 +55,8 @@
           "custom_energy_tax": "Sähkövero (EUR/kWh)",
           "enable_neighbor_prices": "Rajat ylittävät hintatiedot",
           "enable_dtaci_dk": "DtACI-online-kalibrointi (adaptiiviset D(k)-ennustevälit + biaskorjaus)",
-          "fingrid_api_key": "Fingrid API-avain"
+          "fingrid_api_key": "Fingrid API-avain",
+          "se1_term": "FI-SE1-hintakytkentä (v2.22): pois, varjo (näytetään ennusteen rinnalla, ei käytössä) tai päällä"
         }
       }
     }

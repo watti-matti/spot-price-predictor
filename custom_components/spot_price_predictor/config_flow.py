@@ -18,6 +18,8 @@ from .const import (
     CONF_OPERATOR,
     CONF_FINGRID_API_KEY,
     CONF_ENABLE_NEIGHBOR_PRICES,
+    CONF_SE1_TERM,
+    DEFAULT_SE1_TERM,
     CONF_CUSTOM_DAY_RATE,
     CONF_CUSTOM_NIGHT_RATE,
     CONF_CUSTOM_VAT,
@@ -377,6 +379,8 @@ class SpotPriceOptionsFlow(config_entries.OptionsFlow):
                 new_data[CONF_ENABLE_DTACI_DK] = user_input.get(
                     CONF_ENABLE_DTACI_DK, DEFAULT_ENABLE_DTACI_DK
                 )
+                se1 = user_input.get(CONF_SE1_TERM, new_data.get(CONF_SE1_TERM, DEFAULT_SE1_TERM))
+                new_data[CONF_SE1_TERM] = se1 if se1 in ("off", "shadow", "on") else DEFAULT_SE1_TERM
                 if fingrid_key:
                     new_data[CONF_FINGRID_API_KEY] = fingrid_key
                 elif not user_input.get(CONF_FINGRID_API_KEY):
@@ -481,6 +485,12 @@ class SpotPriceOptionsFlow(config_entries.OptionsFlow):
                 CONF_ENABLE_DTACI_DK,
                 default=current.get(CONF_ENABLE_DTACI_DK, DEFAULT_ENABLE_DTACI_DK),
             ): bool,
+            # v2.22.0 FI-SE1 term: off / shadow (computed, shown beside the
+            # forecast, not applied) / on
+            vol.Optional(
+                CONF_SE1_TERM,
+                default=current.get(CONF_SE1_TERM, DEFAULT_SE1_TERM),
+            ): vol.In(["off", "shadow", "on"]),
             vol.Optional(
                 CONF_FINGRID_API_KEY,
                 default=current.get(CONF_FINGRID_API_KEY, ""),

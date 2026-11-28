@@ -115,7 +115,20 @@
 - **Fallback:** if any SE1 input is missing or stale, the term is off (g = 0) and the forecast equals today's. A warning is logged and a sensor attribute shows why.
 - **Model hash:** the artifact's hash joins the model hash, so the fan-chart and D(k) DtACI bundles restart when the term changes the residuals. As at every release, this costs a short warm-up.
 
-### 4. Transparency (`sensor.py`)
+### 4. Transparency (`sensor.py`): DONE
+
+- **Forecast rows:** each row of the price-forecast sensor carries `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh` and `fi_without_se1_eur_mwh` while the term runs.
+  - The issued-forecast ledger keeps them (`known_prices.SE1_FIELDS`).
+  - A published hour shows them only as they were issued, never recomputed after publication.
+- **Live score:** a new module `se1_shadow.py` takes, once a day, the first forecast at or after 06 UTC (the study's origin) for every unpublished hour, with and without the term.
+  - When prices are published, it sums the absolute errors by lead day and for hours at or above 123.5 EUR/MWh (the study's top-10 % level).
+  - The state is in `.storage/spot_price_predictor_se1_shadow.json`.
+- **Where it shows:** the price forecast sensor attribute `se1_term` gives the mode, whether the term ran this cycle, the reason if not, and the live score. The same values appear in `pipeline_diagnostics`.
+- **Options:** `se1_term` is off / shadow / on (default shadow), in English and Finnish. Saving reloads the entry.
+- The existing per-lead price verifier (the CVaR input) is unchanged; the shadow score is separate.
+- **Tests:** `tests/test_se1_shadow.py`.
+
+**The original step:**
 
 - **Forecast rows:** each row gains `se1_forecast`, `se1_weight` (g) and `fi_without_se1` (R). The issued forecast is shown beside the actual price, as now. Nothing is blended after the fact.
 - **Config option:** `se1_term` is off / shadow / on, and the default is **shadow** for the first release.

@@ -81,6 +81,7 @@ from .pv_aware_cvar import (
 )
 from . import known_prices as _kp
 from . import se1_term as _se1
+from . import se1_shadow as _se1s
 from . import price_forecast_verifier as _pfv
 from . import pv_nowcast
 from .pv_estimate import (
@@ -274,6 +275,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # v2.20.3: the forecast as issued before each hour's price was
         # published, persisted in `.storage/<domain>_issued_forecast.json`.
         self._issued: _kp.IssuedForecastLedger | None = None
+        # v2.22.0: live score of the FI-SE1 term (shadow vs published)
+        self._se1_shadow: _se1s.Se1ShadowScore | None = None
+        self._se1_shadow_path: Path | None = None
         self._issued_path: Path | None = None
 
         # Build holiday set
@@ -1545,6 +1549,15 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Issued forecast: load failed (%s); starting empty", err)
             self._issued = _kp.IssuedForecastLedger()
+        try:
+            base = Path(self.hass.config.path()) / ".storage"
+            self._se1_shadow_path = base / f"{DOMAIN}_se1_shadow.json"
+            raw = (json.loads(self._se1_shadow_path.read_text(encoding="utf-8"))
+                   if self._se1_shadow_path.exists() else None)
+            self._se1_shadow = _se1s.Se1ShadowScore.from_dict(raw)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("SE1 shadow score: load failed (%s); starting empty", err)
+            self._se1_shadow = _se1s.Se1ShadowScore()
 
     def _issued_save(self) -> None:
         if self._issued is None or self._issued_path is None:
@@ -1556,6 +1569,14 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             tmp.replace(self._issued_path)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Issued forecast: save failed: %s", err)
+        if self._se1_shadow is not None and self._se1_shadow_path is not None:
+            try:
+                self._se1_shadow.prune(datetime.now(timezone.utc))
+                tmp = self._se1_shadow_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self._se1_shadow.to_dict()), encoding="utf-8")
+                tmp.replace(self._se1_shadow_path)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("SE1 shadow score: save failed: %s", err)
 
     def _price_verifier_save(self) -> None:
         """Persist verifier state atomically. Best-effort."""
@@ -2224,6 +2245,19 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         pipeline_mean = out["mean_eur_mwh"]
         published = _kp.published_by_hour(spot_prices)
 
+        # v2.22.0: score the issued forecast with and without the SE1 term
+        if self._se1_shadow is not None:
+            try:
+                self._se1_shadow.reconcile(published)
+                if "se1_eur_mwh" in out:
+                    hrs = [_iso_to_naive_ts(f["timestamp"]).replace(tzinfo=timezone.utc)
+                           for f in forecast]
+                    self._se1_shadow.record(
+                        datetime.now(timezone.utc), [_kp.hour_key(h) for h in hrs], hrs,
+                        out["fi_without_se1_eur_mwh"], out["fi_with_se1_eur_mwh"], published)
+            except Exception as e:                       # noqa: BLE001
+                _LOGGER.debug("SE1 shadow score skipped: %s", e)
+
         # Record the MODEL-ONLY forecast (no L3 AR term, no bias
         # correction) for hours beyond the published horizon; a later cycle
         # reconciles them against the published price and feeds the
@@ -2263,13 +2297,17 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             current = {"spot_eur_mwh": float(pipeline_mean[i]),
                        **{f"{q}_eur_mwh": float(out[f"{q}_eur_mwh"][i])
                           for q in ("P5", "P25", "P50", "P75", "P95")}}
+            if "se1_eur_mwh" in out:
+                current.update({k: float(out[k][i]) for k in _kp.SE1_FIELDS})
             fc = current
             origin = "issued"
             if known is not None:
                 kept = self._issued.get(key) if (self._issued and key) else None
+                # A published hour shows SE1 fields only as they were issued
+                fc = {k: v for k, v in current.items() if k not in _kp.SE1_FIELDS}
                 if kept and "spot_eur_mwh" in kept:
-                    fc = {**current, **{k: v for k, v in kept.items()
-                                        if k.endswith("_eur_mwh")}}
+                    fc = {**fc, **{k: v for k, v in kept.items()
+                                   if k in _kp.ISSUED_FIELDS}}
                     f["forecast_issued_at"] = kept.get("issued_at")
                 else:
                     origin = "recomputed"
@@ -2324,6 +2362,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 local_date = None
             for q in ("P5", "P25", "P50", "P75", "P95"):
                 f[f"{q}_eur_mwh"] = float(fc[f"{q}_eur_mwh"])
+            # v2.22.0: the SE1 term beside the forecast (shadow: not applied)
+            for k in _kp.SE1_FIELDS:
+                if k in fc:
+                    f[k] = round(float(fc[k]), 4)
             day_consumer = consumer
             if known is not None:
                 f["published_spot_eur_mwh"] = round(float(known), 4)
@@ -2397,6 +2439,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             "pipeline_se1_mode": self._se1_status.get("mode"),
             "pipeline_se1_applied": self._se1_status.get("applied"),
             "pipeline_se1_reason": self._se1_status.get("reason"),
+            "pipeline_se1_score": (self._se1_shadow.summary()
+                                   if self._se1_shadow is not None else None),
         }
         return diagnostics, dk_by_date
 

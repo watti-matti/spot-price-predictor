@@ -76,7 +76,10 @@ def known_until(published: dict[str, float]) -> datetime | None:
 ISSUED_FIELDS: tuple[str, ...] = (
     "spot_eur_mwh", "P5_eur_mwh", "P25_eur_mwh", "P50_eur_mwh",
     "P75_eur_mwh", "P95_eur_mwh",
+    # v2.22.0 FI-SE1 term, as issued (present only while the term runs)
+    "se1_eur_mwh", "se1_weight", "fi_with_se1_eur_mwh", "fi_without_se1_eur_mwh",
 )
+SE1_FIELDS: tuple[str, ...] = ISSUED_FIELDS[6:]
 ISSUED_SCHEMA_VERSION = 1
 ISSUED_KEEP_HOURS = 72          # keep 3 days of past hours for charts
 
