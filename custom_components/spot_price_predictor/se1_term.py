@@ -40,7 +40,9 @@ or SE1 is above Finland.
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping, Sequence
+import re
+from datetime import datetime
+from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -49,6 +51,67 @@ AREAS = ("fi", "se_north", "se_south", "ee")
 WX = tuple(f"{k}_{a}" for a in AREAS for k in ("w", "t"))     # w_fi, t_fi, w_se_north, ...
 NEAR = ("FI", "SE2", "SE3")
 N_LEAD_DAYS = 7
+
+
+# Swedish nuclear (UMM area SE3): reactor capacity in MW, and how message unit
+# names map to reactors. Unit-level messages of a reactor take the largest
+# overlapping value; generator-level messages are summed per reactor; each
+# reactor is capped at its capacity (studies/diag_se_nuclear_outages.py).
+REACTOR_MW = {"F1": 1120, "F2": 1121, "F3": 1172, "R3": 1074, "R4": 1134, "O3": 1400}
+GENERATOR = {"g31": "R3", "g32": "R3", "g41": "R4", "g42": "R4", "forsmarkblock1g11": "F1"}
+UNIT = {"forsmarkblock1": "F1", "forsmarkblock2": "F2", "forsmarkblock3": "F3",
+        "ringhalsblock3": "R3", "ringhalsblock4": "R4", "ringhals4": "R4",
+        "oskarshamn3": "O3", "g3": "O3"}
+
+
+def _unit_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def _to_ns(ts) -> int:
+    if isinstance(ts, datetime):
+        return int(ts.timestamp() * 1e9)
+    return int(datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp() * 1e9)
+
+
+def unmapped_se_units(outages: Iterable[Mapping[str, Any]]) -> set[str]:
+    """Unit names in SE3 nuclear entries that the reactor map does not know."""
+    return {str(e.get("plant", "")) for e in outages or []
+            if _unit_key(e.get("plant", "")) not in UNIT
+            and _unit_key(e.get("plant", "")) not in GENERATOR}
+
+
+def se_out_gw(outages: Iterable[Mapping[str, Any]], hours: Sequence[datetime]) -> np.ndarray:
+    """Unavailable Swedish nuclear (GW) at each hour from SE3 outage entries
+    ({plant, periods: [{start, end, unavailable_mw}]}, as returned by
+    `fetch_nuclear_outages_by_area()["SE3"]`)."""
+    h = np.array([_to_ns(t) for t in hours], dtype=np.int64)
+    per_key: dict[str, np.ndarray] = {}
+    for e in outages or []:
+        key = _unit_key(e.get("plant", ""))
+        if key not in UNIT and key not in GENERATOR:
+            continue
+        v = per_key.setdefault(key, np.zeros(len(h)))
+        for p in e.get("periods") or []:
+            try:
+                s, t = _to_ns(p["start"]), _to_ns(p["end"])
+                mw = float(p.get("unavailable_mw") or 0.0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            sel = (h >= s) & (h < t)
+            v[sel] = np.maximum(v[sel], mw)
+    out = np.zeros(len(h))
+    for r, cap in REACTOR_MW.items():
+        uv = np.zeros(len(h))
+        for k, rr in UNIT.items():            # unit-level names of one reactor: one unit, max
+            if rr == r and k in per_key:
+                uv = np.maximum(uv, per_key[k])
+        gv = np.zeros(len(h))
+        for k, rr in GENERATOR.items():       # generators: summed
+            if rr == r and k in per_key:
+                gv = gv + per_key[k]
+        out += np.minimum(np.maximum(uv, gv), cap)
+    return out / 1000.0
 
 
 def turbine(wind_ms, temp_c):

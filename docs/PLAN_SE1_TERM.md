@@ -71,7 +71,18 @@
   - the train window and a data-store snapshot hash
 - **Retraining:** `retrain.py` gains an SE1 layer, refitted together with the spike model, because the gate depends on R.
 
-### 2. Data fetches in `api_client.py`
+### 2. Data fetches in `api_client.py`: DONE
+
+- **Prices:** `fetch_neighbor_prices(sweden_zones=...)` fetches SE2 on request. The default stays SE1 and SE3, so existing behaviour is unchanged.
+  - FI history comes from the existing `fetch_spot_prices_historical(days=9)` (Sahkotin). The SE1 design needs about 8 days of FI and SE prices.
+- **Outage notices:** `fetch_nuclear_outages_by_area(("FI", "SE3"))` makes ONE UMM request and parses it with the pure `parse_umm_nuclear`.
+  - `fetch_nuclear_outage_schedule()` is now a wrapper returning the FI entries, as before.
+- **Swedish nuclear:** `se1_term.se_out_gw(entries, hours)` is a port of the study's reactor reconstruction.
+  - Parity: it is identical to `diag_se_nuclear_outages.se_out_gw` at 279 origins, 2023 … 2026 (max difference 0 GW).
+  - Live check (2026-11-28): the live API gives 57 SE3 entries with no unmapped units. The reconstructed outage over the next 170 h equals the data store's (2.19 GW, then 1.07 GW from 2026-12-02).
+- **Tests:** `tests/test_se1_fetch.py` and the outage tests in `tests/test_se1_term.py`.
+
+**The original step:**
 
 - **Prices:** add SE2 to `fetch_neighbor_prices`.
   - The 8-day history is enough for the 7-day features.

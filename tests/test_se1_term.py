@@ -103,3 +103,53 @@ def test_validate_rejects_broken_artifacts(mutate):
     mutate(bad)
     with pytest.raises(ValueError):
         T.validate(bad)
+
+
+# ── Swedish nuclear outages (step 2) ──────────────────────────────────
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+T0 = datetime(2026, 1, 10, tzinfo=timezone.utc)
+HOURS = [T0 + timedelta(hours=i) for i in range(48)]
+
+
+def _iso(h):
+    return (T0 + timedelta(hours=h)).isoformat()
+
+
+def test_se_out_unit_messages_take_max_generators_sum_and_cap():
+    out = [
+        # Ringhals 3 as a unit, under two spellings: the larger counts
+        {"plant": "Ringhals Block3", "periods": [{"start": _iso(0), "end": _iso(10), "unavailable_mw": 500}]},
+        {"plant": "Ringhals block 3", "periods": [{"start": _iso(5), "end": _iso(10), "unavailable_mw": 900}]},
+        # Ringhals 4 by generator: summed, capped at the reactor's 1134 MW
+        {"plant": "G41", "periods": [{"start": _iso(0), "end": _iso(20), "unavailable_mw": 600}]},
+        {"plant": "G42", "periods": [{"start": _iso(0), "end": _iso(20), "unavailable_mw": 600}]},
+        {"plant": "Unknown plant", "periods": [{"start": _iso(0), "end": _iso(48), "unavailable_mw": 999}]},
+    ]
+    g = T.se_out_gw(out, HOURS)
+    assert g[0] == pytest.approx(0.5 + 1.134)
+    assert g[6] == pytest.approx(0.9 + 1.134)
+    assert g[15] == pytest.approx(1.134)
+    assert g[30] == 0.0
+    assert T.unmapped_se_units(out) == {"Unknown plant"}
+
+
+def test_se_out_matches_study_on_the_data_store():
+    pd = pytest.importorskip("pandas")
+    store = REPO / "data_store" / "market_umm_nuclear.parquet"
+    if not store.exists():
+        pytest.skip("no data store")
+    sys.path.insert(0, str(REPO)); sys.path.insert(0, str(REPO / "studies"))
+    um = pytest.importorskip("src.umm_history")
+    dg = pytest.importorskip("diag_se_nuclear_outages")
+    umm = pd.read_parquet(store)
+    umm = umm[umm.area == "SE3"]
+    for o in pd.date_range("2024-01-05 06:00", "2026-11-20 06:00", freq="37D", tz="UTC"):
+        hrs = pd.date_range(o, periods=171, freq="h")
+        k = um.as_known_at(umm, o)
+        entries = [{"plant": unit, "periods": [{"start": s.isoformat(), "end": e.isoformat(),
+                                                 "unavailable_mw": mw}
+                                                for s, e, mw in zip(g.start, g.stop, g.unavailable_mw)]}
+                   for (_, unit), g in k.groupby(["message_id", "unit"])]
+        assert np.allclose(T.se_out_gw(entries, list(hrs.to_pydatetime())), dg.se_out_gw(k, hrs))

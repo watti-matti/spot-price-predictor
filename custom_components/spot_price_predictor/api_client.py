@@ -32,6 +32,30 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def parse_umm_nuclear(data: dict[str, Any],
+                      areas: tuple[str, ...]) -> dict[str, list[dict[str, Any]]]:
+    """Nuclear outage entries per area from a UMM /messages response."""
+    out: dict[str, list[dict[str, Any]]] = {a: [] for a in areas}
+    for item in (data or {}).get("items", []):
+        # Only active messages (eventStatus 1)
+        if item.get("eventStatus") != 1:
+            continue
+        for pu in item.get("productionUnits", []) or []:
+            area = pu.get("areaName")
+            if area not in out or pu.get("fuelType") != UMM_FUEL_TYPE_NUCLEAR:
+                continue
+            periods = [{"start": tp.get("eventStart", ""),
+                        "end": tp.get("eventStop", ""),
+                        "unavailable_mw": tp.get("unavailableCapacity", 0),
+                        "available_mw": tp.get("availableCapacity", 0)}
+                       for tp in pu.get("timePeriods", []) or []]
+            if periods:
+                out[area].append({"plant": pu.get("name", ""), "area": area,
+                                  "installed_mw": pu.get("installedCapacity", 0),
+                                  "periods": periods})
+    return out
+
+
 class ApiClientError(Exception):
     """Raised when an API call fails."""
 
@@ -286,10 +310,14 @@ class SpotPriceApiClient:
     # Cross-border prices: Elering (Estonia) and Elpriset (Sweden)
     # ------------------------------------------------------------------
 
-    async def fetch_neighbor_prices(self) -> dict[str, list[dict[str, Any]]]:
+    async def fetch_neighbor_prices(
+        self, sweden_zones: tuple[str, ...] = ("SE1", "SE3"),
+    ) -> dict[str, list[dict[str, Any]]]:
         """Fetch cross-border neighbor prices.
 
-        Returns dict with keys se1, se3, ee mapping to price lists.
+        Returns dict with keys ee and the lower-case `sweden_zones`
+        (default se1, se3; the v2.22 SE1 term also needs se2), each a list
+        of {timestamp, price_eur_mwh} from 8 days back to tomorrow.
         """
         result: dict[str, list[dict[str, Any]]] = {}
         now = datetime.now(timezone.utc)
@@ -311,8 +339,8 @@ class SpotPriceApiClient:
             _LOGGER.warning("Elering fetch failed: %s", err)
             result["ee"] = []
 
-        # Sweden SE1 and SE3 via elpriset
-        for zone in ("SE1", "SE3"):
+        # Swedish zones via elpriset
+        for zone in sweden_zones:
             key = zone.lower()
             try:
                 prices_list: list[dict[str, Any]] = []
@@ -336,12 +364,8 @@ class SpotPriceApiClient:
                 _LOGGER.warning("Elpriset fetch failed for %s: %s", zone, err)
                 result[key] = []
 
-        _LOGGER.info(
-            "Neighbor prices: EE=%d, SE1=%d, SE3=%d",
-            len(result.get("ee", [])),
-            len(result.get("se1", [])),
-            len(result.get("se3", [])),
-        )
+        _LOGGER.info("Neighbor prices: %s",
+                     ", ".join(f"{k.upper()}={len(v)}" for k, v in result.items()))
         return result
 
     # ------------------------------------------------------------------
@@ -596,13 +620,26 @@ class SpotPriceApiClient:
     # ------------------------------------------------------------------
 
     async def fetch_nuclear_outage_schedule(self) -> list[dict[str, Any]]:
-        """Fetch planned nuclear outages from Nord Pool UMM (public API).
+        """Fetch planned Finnish nuclear outages from Nord Pool UMM (public API).
 
         Returns list of outage dicts with keys:
             plant: str (unit name, e.g. "Olkiluoto 2")
             installed_mw: float (nominal capacity)
             periods: list of {start: str, end: str, unavailable_mw: float,
                               available_mw: float}
+        """
+        by_area = await self.fetch_nuclear_outages_by_area((UMM_AREA_FINLAND,))
+        return by_area.get(UMM_AREA_FINLAND, [])
+
+    async def fetch_nuclear_outages_by_area(
+        self, areas: tuple[str, ...] = (UMM_AREA_FINLAND, "SE3"),
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Nuclear outage entries per UMM area from ONE request.
+
+        Same entry format as `fetch_nuclear_outage_schedule`, plus `area`.
+        The v2.22 SE1 term needs SE3 (the Swedish reactors). Only the latest
+        version of each active message (eventStatus 1) is returned, which is
+        the schedule as known now.
         """
         # v2.21.0: ask for nuclear production/generation messages published
         # in the last 400 days (latest version of each; outdated versions
@@ -614,6 +651,7 @@ class SpotPriceApiClient:
         params = [("limit", "2000"), ("fuelTypes", str(UMM_FUEL_TYPE_NUCLEAR)),
                   ("messageTypes", "1"), ("messageTypes", "2"),
                   ("publicationStartDate", since)]
+        result: dict[str, list[dict[str, Any]]] = {a: [] for a in areas}
         try:
             async with self._session.get(
                 API_NORDPOOL_UMM,
@@ -623,38 +661,15 @@ class SpotPriceApiClient:
             ) as resp:
                 if resp.status != 200:
                     _LOGGER.warning("Nord Pool UMM HTTP %d", resp.status)
-                    return []
+                    return result
                 data = await resp.json()
         except Exception as err:
             _LOGGER.warning("Nord Pool UMM fetch error: %s", err)
-            return []
-
-        outages: list[dict[str, Any]] = []
-        for item in data.get("items", []):
-            # Only active messages (eventStatus 1)
-            if item.get("eventStatus") != 1:
-                continue
-            for pu in item.get("productionUnits", []):
-                if (pu.get("areaName") != UMM_AREA_FINLAND
-                        or pu.get("fuelType") != UMM_FUEL_TYPE_NUCLEAR):
-                    continue
-                periods = []
-                for tp in pu.get("timePeriods", []):
-                    periods.append({
-                        "start": tp.get("eventStart", ""),
-                        "end": tp.get("eventStop", ""),
-                        "unavailable_mw": tp.get("unavailableCapacity", 0),
-                        "available_mw": tp.get("availableCapacity", 0),
-                    })
-                if periods:
-                    outages.append({
-                        "plant": pu.get("name", ""),
-                        "installed_mw": pu.get("installedCapacity", 0),
-                        "periods": periods,
-                    })
-
-        _LOGGER.info("Nord Pool UMM: %d Finnish nuclear outage entries", len(outages))
-        return outages
+            return result
+        result = parse_umm_nuclear(data, areas)
+        _LOGGER.info("Nord Pool UMM nuclear outage entries: %s",
+                     ", ".join(f"{a} {len(v)}" for a, v in result.items()))
+        return result
 
     @staticmethod
     def compute_hourly_nuclear_mw(
