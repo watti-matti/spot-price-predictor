@@ -94,6 +94,39 @@ The artifacts shipped from v2.20.0 use five additions. All of them are read from
 
 Order in `compute_forecast`: `seasonal + ridge` → `+ nuclear` → floor → blend → floor → `+ AR` → floor → bias corrector. Producer: `studies/build_weather_free_model.py` (also used by `retrain.py`). Evidence: `studies/results/exp_weather_free_l1.md`; production comparison through the real `Pipeline`: `studies/score_production_model.py`. The feature table below describes the v2.17.1 model, which `studies/backtest_harness.py` still re-implements (pinned to `tests/fixtures/v2_17_1`).
 
+### v2.22.0 — the FI–SE1 term
+
+`Pipeline.compute_forecast(..., se1_eur_mwh=None, lead_h=None)` adds, **after** the bias corrector and before L4:
+
+```
+R(h)     = mean(h) after the bias corrector
+x(h)     = R(h) − S1(h)
+g(h)     = (b0 + b1 · lead_h / 168) · logistic((c − x(h)) / k)      c = 15, k = 10
+FI(h)    = softplus_floor(R(h) + g(h) · (S1(h) − R(h)))
+```
+
+- **S1** comes from `Pipeline.se1_forecast(inputs)`, a ridge (alpha 10, 154 standardised features) in `data/se1_model_default.json`. The design lives in [`se1_term.py`](custom_components/spot_price_predictor/se1_term.py), which the offline builder `studies/build_se1_model.py` and the integration share. Its inputs:
+  - SE1's own prices, and FI / SE2 / SE3 (the artifact's `near` list): the latest published day mean and the 7-day change
+  - the weather as forecast for FI, SE north, SE south and EE (`se1_term.weather_series`, the same sites and weights as the v2.21 neighbour wind), plus FI solar by 6-hour block
+  - Swedish nuclear unavailability (`se1_term.se_out_gw`, reconstructed from the UMM SE3 messages per reactor)
+  - the calendar
+- **Inputs left out:** NO4 and the SE1+SE2 reservoir have no live source and were dropped; the cost was 0.1 points on the holdout (`studies/results/step3_se1_live_features.md`).
+- **The gate:** c and k were chosen on the selection window (2025-01 … 06) with the peak guard; b0 = 0.498 and b1 = 0.612 were fitted on walk-forward rows from 2024-07. The weight is smooth, with no threshold.
+- **Modes** (`Pipeline(..., se1_mode=)`, option `se1_term`):
+  - `off`: nothing is computed.
+  - `shadow` (the default): the outputs carry `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh` and `fi_without_se1_eur_mwh`, and the mean is R.
+  - `on`: the mean is FI, and the fan chart and D(k) follow it.
+  - The model fingerprint includes the artifact only when `on`, so shadow mode doesn't restart the calibrators.
+- **Fallback:** a missing or invalid artifact means `off`. A missing input in a cycle (`se1_term.live_inputs` returns a reason) means the forecast is R; the reason appears in `pipeline_se1_reason`.
+- **Issue-time honesty:**
+  - `live_inputs` uses only prices published at the forecast time, and the lags follow the study's publication rule (origin + 15 h).
+  - The issued-forecast ledger keeps the SE1 fields (`known_prices.SE1_FIELDS`), and `known_prices.shown_forecast` shows a published hour's SE1 values only as issued.
+- **Live score:** `se1_shadow.Se1ShadowScore` keeps, once a day, the first forecast at or after 06 UTC for every unpublished hour, with and without the term. It scores both when the prices are published, and persists to `.storage/spot_price_predictor_se1_shadow.json`.
+- **Evidence:** `studies/results/step3_fi_se1_asym.md` and `docs/RELEASE_NOTES_v2.22.0.md`. Holdout 2025-07 … 2026-11 against production: all hours −5.1 % (t 7.6), winter −4.6 %, top-10 % +1.8 %.
+- **Parity:**
+  - `tests/test_se1_live_parity.py`: the live design equals the study's to 1e-9 at 8 replayed origins.
+  - `studies/build_se1_model.py --check-month`: the builder reproduces the study's SE1 forecasts.
+
 ### L1 — Seasonal decomposition
 
 `Pipeline._seasonal_fi` and `Pipeline._deseasonalize_input` read additive hour + day + week components from `seasonal_components_default.json` and subtract them from FI price and temperature to produce deseasonalized residuals. Wind and solar use their own components from the spike artifact's `physics_seasonal` block, so training and inference deseasonalize them identically. Artifacts predating that block fall back to local mean-centering.
@@ -301,6 +334,7 @@ Each entry in `forecast[]` (length 170):
 | `temp` | float (°C) | Open-Meteo temperature capacity-weighted |
 | `P5_eur_mwh`, `P25_eur_mwh`, `P50_eur_mwh`, `P75_eur_mwh`, `P95_eur_mwh` | float | L4 GPD POT fan-chart percentiles |
 | `pv_production_kwh`, `baseload_kwh`, `effective_eur_kwh`, `net_household_cost_eur`, `is_export_hour`, `sell_eur_kwh` | varied | Present only when PV is enabled |
+| `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh`, `fi_without_se1_eur_mwh` | float | v2.22.0 FI–SE1 term, while it runs (`shadow` or `on`). A published hour shows them only as issued (`known_prices.shown_forecast`) |
 
 ### Duration forecast sensor — day entry keys
 
@@ -334,7 +368,7 @@ Each entry in `daily_forecast[]` (up to 7):
 
 | Key | Source |
 |---|---|
-| `pipeline_diagnostics` | `pipeline_bias_eur_mwh`, `pipeline_ar1_phi`, `pipeline_n_features`, `pipeline_floor_eur_mwh` |
+| `pipeline_diagnostics` | `pipeline_bias_eur_mwh`, `pipeline_ar1_phi`, `pipeline_n_features`, `pipeline_floor_eur_mwh`; v2.22.0: `pipeline_se1_mode`, `pipeline_se1_applied`, `pipeline_se1_reason`, `pipeline_se1_score` (also on the price forecast sensor as `se1_term`) |
 | `dtaci_diagnostics` | Returned by `DkDtACIBundle.diagnostics()` when DtACI is enabled |
 | `data_sources_active` | Plain-text summary of fetched streams |
 | `last_update`, `stale`, `data_age_minutes` | Standard status block |
@@ -346,7 +380,7 @@ Registered in [`__init__.py`](custom_components/spot_price_predictor/__init__.py
 
 | Service | Arguments | Effect |
 |---|---|---|
-| `spot_price_predictor.retrain_models` | `layers` (optional list, subset of `{seasonal, spike, solar}`); `fingrid_api_key` (optional, also read from env) | Refits the listed (or all) artifacts atomically, reloads the `Pipeline` on every active coordinator, fires `spot_price_predictor_models_retrained` on completion. |
+| `spot_price_predictor.retrain_models` | `layers` (optional list, subset of `{seasonal, spike, solar, se1}`; `se1` refits the SE1 ridge and keeps the installed gate); `fingrid_api_key` (optional, also read from env) | Refits the listed (or all) artifacts atomically, reloads the `Pipeline` on every active coordinator, fires `spot_price_predictor_models_retrained` on completion. |
 | `spot_price_predictor.force_refresh` | none | Triggers an immediate coordinator update. |
 | `spot_price_predictor.model_info` | none | Posts a persistent notification with current artifact metadata. |
 | `spot_price_predictor.upload_coefficients` | `file_path` (optional) or `json_data` (optional) | Replaces the legacy v2.2 user-coefficient file. |

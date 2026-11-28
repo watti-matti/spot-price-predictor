@@ -157,7 +157,14 @@ New SE1 test files and what they cover:
 - **Unit tests:** gate shape (g → 0 as R − S1 grows, full weight near zero), fallback when inputs are missing, NO4 / SE2 alignment by timestamp, and the SE3 outage reconstruction against `diag_se_nuclear_outages.se_out_gw`.
 - **Undefined names and dashboard example tests:** update for the new attributes.
 
-### 6. Release
+### 6. Release: notes and docs DONE; shadow period pending
+
+- **Release notes:** `docs/RELEASE_NOTES_v2.22.0.md`, with the holdout table for the shipped model (no NO4, no reservoir): all hours −5.1 % (t 7.6), winter −4.6 %, every lead day 4–8 % better, top-10 % +1.8 %.
+- **Docs:** the term is described in the README (pipeline, inputs, attributes, option, retrain layer), `TECHNICAL_GUIDE.md` and `TEKNINEN_TOTEUTUS.md`.
+- **Version:** `manifest.json` is 2.22.0.
+- **Pending:** the shadow period on the live Home Assistant, then the switch decision.
+
+**The original step:**
 
 - **v2.22.0:** release notes with the study table, and the README / TECHNICAL_GUIDE section on the term.
 - **Shadow period:** at least four weeks in shadow mode on the live Home Assistant, compared by the verifier.

@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.21.0-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.22.0-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -21,7 +21,14 @@
 - **Refit on demand** — the `spot_price_predictor.retrain_models` Home Assistant service refits the L1 seasonal, L2/L3/L4 spike, and (optionally) solar sub-model artifacts and reloads the pipeline without a Home Assistant restart.
 - **All data sources are free.** The integration ships pre-trained artifacts and works out of the box after picking your distribution operator.
 
-## Recent changes (v2.12 → v2.21)
+## Recent changes (v2.12 → v2.22)
+
+- **v2.22.0** — **the Finnish forecast tied to an SE1 price forecast, in shadow mode.**
+  - **What's new:** an hourly price forecast for northern Sweden (SE1), and a term that pulls the Finnish forecast towards it except when the Finnish forecast is clearly above SE1 (Finland short, importing at the limit). The weight falls to zero smoothly, with no threshold.
+  - **Shadow mode by default:** the term is computed and shown beside the forecast (`se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh`, `fi_without_se1_eur_mwh`), and scored live against the published prices (the `se1_term` attribute). **The published forecast does not change.** The new option `se1_term` (off / shadow / on) switches it on.
+  - **Study result** (holdout 2025-07 … 2026-11, against the production forecast): all hours −5.1 % (t 7.6), winter −4.6 %, every lead day 4–8 % better, top-10 % price hours +1.8 % (within the 2 % peak guard).
+  - **Switch to `on`** only when the live score agrees: all hours better over at least four weeks, and the top hours no more than 2 % worse.
+  - See [docs/RELEASE_NOTES_v2.22.0.md](docs/RELEASE_NOTES_v2.22.0.md).
 
 - **v2.21.0** — **wind in Sweden and Estonia now enters the forecast, about 5 % more accurate.**
   - **What's new:** when Finland's own wind is weak, Finland imports, and the price then follows its neighbours. The model now reads the wind forecast at 15 wind sites in northern Sweden (SE1–SE2), southern Sweden (SE3–SE4) and Estonia. More neighbour wind on a calm Finnish day lowers the forecast; on a windy Finnish day it has no effect. One extra keyless Open-Meteo request per cycle; no new key.
@@ -70,7 +77,16 @@ spot_eur_mwh(h) =  L1 seasonal_fi(h)          # day-type hour profile + day + sm
                  + L3 φ^h · η(t₀−1)            # AR(1) momentum on the last residual
                  → softplus_floor(−5)          # clamps deep negatives
                  - hourly_bias_ema(h)          # per-hour bias corrector
+                 + g(h) · (S1(h) − R(h))       # FI–SE1 term (v2.22.0; shadow by default)
 ```
+
+**The FI–SE1 term (v2.22.0).** R is the forecast up to the bias corrector, and S1 an hourly SE1 price forecast
+(`data/se1_model_default.json`, a ridge on SE1's own prices, the FI / SE2 / SE3 prices, the weather as forecast in
+Finland, Sweden and Estonia, Swedish nuclear outages from the UMM messages, and the calendar). The weight
+`g = (b0 + b1·lead/168) · logistic((15 − (R − S1)) / 10)` goes to zero when the Finnish forecast is far above
+SE1, so a Finnish shortage keeps its own level. In `shadow` mode (the default) the term is only reported and
+scored; in `on` mode it replaces the point forecast before the fan chart. Details:
+[docs/RELEASE_NOTES_v2.22.0.md](docs/RELEASE_NOTES_v2.22.0.md).
 
 **L1 is weather-independent (v2.20.0).** The seasonal baseline is fitted on the price *minus* the weather and
 nuclear terms, iterated with L2, so the calendar curve no longer absorbs whatever the wind happened to do in a
@@ -118,6 +134,7 @@ Coefficients live in `data/spike_model_default.json` under `ridge_coef` (the int
 | Nuclear trailing-24 h maximum output | Fingrid #188 (no key → nuclear term off) |
 | Neighbour wind / temperature (SE north, SE south, EE) | Open-Meteo, 15 sites from the artifact's `neighbour_wind` block, one request (v2.21.0; a failed fetch means normal neighbour wind) |
 | Neighbour spot prices (SE1, SE3, EE) | elprisetjustnu.se + Elering, via `fetch_neighbor_prices()` |
+| FI–SE1 term (v2.22.0, unless `se1_term` is off): SE1 / SE2 / SE3 prices, 9 days of FI prices, SE3 nuclear messages | elprisetjustnu.se, Sähkötin, Nord Pool UMM (`fetch_nuclear_outages_by_area`) |
 | Hourly seasonal components for FI / SE1 / SE3 / EE / temperature | `data/seasonal_components_default.json` |
 | Ridge β, AR(1) φ, GPD tail params, Normal-body μ/σ | `data/spike_model_default.json` |
 
@@ -149,7 +166,8 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 
 | Attribute | Type | Description |
 |---|---|---|
-| `forecast` | array[170] | One entry per hour. Keys: `timestamp`, `spot_eur_mwh`, `consumer_eur_kwh`, `wind`, `solar`, `temp`, `P5_eur_mwh`, `P25_eur_mwh`, `P50_eur_mwh`, `P75_eur_mwh`, `P95_eur_mwh`. PV-aware extra keys when enabled: `pv_production_kwh`, `baseload_kwh`, `effective_eur_kwh`, `net_household_cost_eur`, `is_export_hour`, `sell_eur_kwh`. |
+| `forecast` | array[170] | One entry per hour. Keys: `timestamp`, `spot_eur_mwh`, `consumer_eur_kwh`, `wind`, `solar`, `temp`, `P5_eur_mwh`, `P25_eur_mwh`, `P50_eur_mwh`, `P75_eur_mwh`, `P95_eur_mwh`. PV-aware extra keys when enabled: `pv_production_kwh`, `baseload_kwh`, `effective_eur_kwh`, `net_household_cost_eur`, `is_export_hour`, `sell_eur_kwh`. While the FI–SE1 term runs (v2.22.0): `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh`, `fi_without_se1_eur_mwh`; a published hour shows them only as issued. |
+| `se1_term` | dict | v2.22.0 FI–SE1 term: `mode` (off / shadow / on), `applied` (ran this cycle), `reason` (why not), `score` (the daily 06 UTC forecast with and without the term against the published price: `all`, `top` (≥ 123.5 EUR/MWh) and `lead_day_1` … `lead_day_7`, each with `hours`, `mae_without`, `mae_with`, `change_pct`, `bias_without`, `bias_with`). Example card: [docs/yaml_examples/se1_term_card.yaml](docs/yaml_examples/se1_term_card.yaml). |
 | `current_spot_eur_mwh` | float | Spot price for the current hour. |
 | `forecast_hours` | int | Length of the `forecast` array. |
 | `operator` | string | Configured distribution operator. |
@@ -323,6 +341,7 @@ Key options:
 | `fingrid_api_key` | "" | Free key from data.fingrid.fi. Enables Fingrid data fetches for the duration model and the solar sub-model retraining. |
 | `enable_neighbor_prices` | true | Toggles SE1/SE3/EE fetches. |
 | `enable_dtaci_dk` | false | Enables the per-(direction, k) DtACI calibration on the D(k) curves. |
+| `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast; the calibrators cold-start once). |
 | `pv_capacity_kwp` | 0.0 | 0 disables PV-aware outputs. |
 | `pv_tilt_deg` / `pv_azimuth_deg` / `pv_system_efficiency` | 45 / 180 / 0.85 | Internal PV estimator parameters. |
 | `pv_external_entity` | "" | Optional HA sensor to override the internal PV estimate. Supported attribute conventions: `forecast` (list[dict]), `wh_hours` (dict), `watts` (dict), `irradiance` (list). |
@@ -346,7 +365,7 @@ Use the `spot_price_predictor.retrain_models` Home Assistant service to refit th
 ```yaml
 service: spot_price_predictor.retrain_models
 data:
-  layers: ["seasonal", "spike", "solar"]   # omit to refit all three
+  layers: ["seasonal", "spike", "solar", "se1"]   # omit to refit all four
   # fingrid_api_key: "..."                  # only needed for the solar layer
 ```
 
@@ -363,6 +382,7 @@ neighbour wind, as v2.20.
 
 | Artifact | Produced by | Layers it carries |
 |---|---|---|
+| `data/se1_model_default.json` | `studies/build_se1_model.py` | v2.22.0 SE1 price ridge and the FI–SE1 gate (c, k, b0, b1). The `se1` layer refits the ridge from `data_store/` and keeps the installed gate; refitting the gate needs the walk-forward study rows (run the builder after the study scripts). |
 | `data/solar_submodel_default.json` | `studies/v253_solar_submodel.py` | Clear-sky × cloudiness solar production sub-model (used by PV-aware path) |
 
 On completion the service fires the `spot_price_predictor_models_retrained` Home Assistant event so automations can react.

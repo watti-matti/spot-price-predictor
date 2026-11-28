@@ -93,6 +93,32 @@ Versiosta 2.20.0 lähtien mallissa on viisi lisäystä. Ne luetaan artefaktien v
 
 Tuottaja: `studies/build_weather_free_model.py`. Näyttö: `studies/results/exp_weather_free_l1.md`.
 
+### v2.22.0 — FI–SE1-termi
+
+Suomen ja SE1:n (Pohjois-Ruotsi) hinnat syntyvät samassa huutokaupassa, ja useimpina tunteina ne ovat lähellä toisiaan. Versio 2.22.0 lisää SE1:n tuntihintaennusteen S1 ja termin, joka vetää Suomen ennustetta R sitä kohti:
+
+```
+FI = R + (b0 + b1 · lead/168) · logistic((15 − (R − S1)) / 10) · (S1 − R)
+```
+
+- **Paino** menee pehmeästi nollaan, kun Suomen ennuste on selvästi SE1:n yläpuolella. Silloin Suomi on vajeessa ja tuo sähköä siirtorajalla, ja ennuste pitää oman tasonsa. Kynnystä ei ole.
+- **SE1-malli** (`data/se1_model_default.json`, `se1_term.py`) on ridge-regressio seuraavista syötteistä:
+  - SE1:n omat hinnat sekä FI-, SE2- ja SE3-hinnat
+  - Suomen, Ruotsin ja Viron sääennuste sellaisena kuin se annettiin
+  - Ruotsin ydinvoiman katkot UMM-viesteistä
+  - kalenteri
+
+  NO4-hinnat ja vesivarastot jätettiin pois, koska niille ei ole lähdettä integraatiossa.
+- **Termi lisätään** tuntikohtaisen harhakorjauksen jälkeen ja ennen viuhkaa.
+- **Asetus `se1_term`:** `off` / `shadow` / `on`, oletuksena `shadow`. Varjotilassa termi lasketaan, näytetään ennusteen rinnalla ja pisteytetään julkaistuja hintoja vastaan (attribuutti `se1_term`), mutta julkaistu ennuste ei muutu.
+- **Tutkimustulos** (holdout 2025-07 … 2026-11, tuotantoennustetta vastaan):
+  - kaikki tunnit −5,1 % (t 7,6), talvi −4,6 %
+  - jokainen ennustepäivä 4–8 % parempi
+  - kalleimmat 10 % tunneista +1,8 %, 2 %:n huippurajan sisällä
+- **`on`-tilaan** vaihdetaan vasta, kun vähintään neljän viikon live-pisteet vahvistavat tuloksen.
+
+Ks. [docs/RELEASE_NOTES_v2.22.0.md](docs/RELEASE_NOTES_v2.22.0.md).
+
 ### L1 — Kausivaihtelun hajotelma
 
 `Pipeline._seasonal_fi` ja `_deseasonalize_input` lukevat additiiviset tunti + päivä + viikko -komponentit ja vähentävät ne FI-hinnasta ja lämpötilasta, jolloin syntyvät kausitasoitetut residuaalit. Tuulelle ja auringolle käytetään spike-artefaktin `physics_seasonal`-lohkon omia komponentteja, jotta koulutus ja päättely tekevät saman muunnoksen. Vanhemmat artefaktit, joista lohko puuttuu, palautuvat paikalliseen keskiarvokeskitykseen.
