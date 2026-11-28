@@ -57,12 +57,23 @@ TEST_END = pd.Timestamp("2026-11-19", tz="UTC")
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-store", type=Path, required=True)
-    ap.add_argument("--se-weather", type=Path, required=True)
+    ap.add_argument("--se-weather", type=Path, default=None,
+                    help="parquet with se_north_wind (m/s); default: the data store's "
+                         "market_neighbour_weather se_north wind")
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--dump", type=Path, default=None, help="write test-period probabilities")
+    ap.add_argument("--issued", action="store_true",
+                    help="score test origins with the weather AS ISSUED for each lead "
+                         "(training keeps analysis weather); without it the target-hour "
+                         "weather is the analysis, which is not known at the origin")
     args = ap.parse_args()
 
     df = W.load_frame(args.data_store)
-    se = pd.read_parquet(args.se_weather)
+    if args.se_weather is not None:
+        se = pd.read_parquet(args.se_weather)
+    else:
+        se = pd.read_parquet(args.data_store / "market_neighbour_weather.parquet")
+        se = se.rename(columns={"se_north_wind_speed_weighted": "se_north_wind"})
     se.index = pd.DatetimeIndex(se.index)
     se = (se.tz_localize("UTC") if se.index.tz is None else se.tz_convert("UTC")).resample("h").mean()
     df = df.join(se[["se_north_wind"]], how="left")
@@ -101,6 +112,31 @@ def main() -> None:
     same_hour = np.full((day.max() + 1, 24), -1)
     same_hour[day, hour] = state
 
+    iw = None
+    if args.issued:
+        def _u(fr):
+            fr.index = pd.DatetimeIndex(fr.index)
+            return (fr.tz_localize("UTC") if fr.index.tz is None else fr.tz_convert("UTC")).reindex(idx)
+        FI_ = _u(pd.read_parquet(args.data_store / "fi_weather_issued.parquet"))
+        NW_ = _u(pd.read_parquet(args.data_store / "market_neighbour_weather_issued.parquet"))
+        L7 = range(1, 8)
+        ws_l = np.vstack([FI_[f"wind_speed_weighted_l{L}"].values for L in L7])
+        gh_l = np.vstack([FI_[f"solar_irradiance_weighted_l{L}"].values for L in L7])
+        t_l = np.vstack([FI_[f"temperature_weighted_l{L}"].values for L in L7])
+        se_l = np.vstack([NW_[f"se_north_wind_speed_weighted_l{L}"].values for L in L7])
+        wcap_v = df["wind_capacity_mw"].values / 1000
+        scap_v = df["solar_capacity_mw"].values / 1000
+        iw = {"wind_gw": frac(ws_l) * wcap_v, "solar_gw": gh_l / 1000 * scap_v,
+              "temp": t_l, "se_wind": frac(se_l)}
+        base_w = {"wind_gw": wind_gw, "solar_gw": solar_gw, "temp": T, "se_wind": se_wind}
+
+    def wx_at(name, hs, p0):
+        if iw is None or idx[p0] < TRAIN_END:
+            return {"wind_gw": wind_gw, "solar_gw": solar_gw, "temp": T, "se_wind": se_wind}[name][hs]
+        lead = np.clip(np.ceil((hs - p0) / 24.0).astype(int), 1, 7)
+        v = iw[name][lead - 1, hs]
+        return np.where(np.isfinite(v), v, base_w[name][hs])
+
     rows = []
     for p0 in np.where((idx.hour == W.ORIGIN_HOUR) & (idx >= pd.Timestamp("2023-01-08", tz="UTC"))
                        & (idx < TEST_END))[0]:
@@ -111,8 +147,9 @@ def main() -> None:
         src = np.minimum(day[hs] - 1, day[p0])                  # latest published day
         rows.append(pd.DataFrame({
             "o": p0, "t": hs, "lead": (hs - p0 - 1) // 24 + 1, "y": state[hs],
-            "wind_gw": wind_gw[hs], "solar_gw": solar_gw[hs], "temp": T[hs],
-            "se_wind": se_wind[hs], "deficit": deficit_trail[p0 - 1],
+            "wind_gw": wx_at("wind_gw", hs, p0), "solar_gw": wx_at("solar_gw", hs, p0),
+            "temp": wx_at("temp", hs, p0),
+            "se_wind": wx_at("se_wind", hs, p0), "deficit": deficit_trail[p0 - 1],
             "lvl_se1": lvl["se1"][src], "lvl_se3": lvl["se3"][src], "lvl_ee": lvl["ee"][src],
             "sh_se1": share[0][src], "sh_ee": share[1][src],
             "prev_state": same_hour[src, hour[hs]],
@@ -192,6 +229,13 @@ def main() -> None:
             print(f"  {b / 10:.1f}-{(b + 1) / 10:.1f}: {(yte[m] == 1).mean():.2f}  (n={m.sum():,})")
     if args.out:
         args.out.write_text(json.dumps(res, indent=1))
+    if args.dump:
+        out = Dt[["o", "t", "lead", "y"]].copy()
+        for which in ("climatology", "persistence", "full"):
+            for k, st in enumerate(STATES):
+                out[f"p_{which}_{st}"] = probs[which][:, k]
+        out.to_parquet(args.dump)
+        print(f"wrote {args.dump}")
 
 
 if __name__ == "__main__":

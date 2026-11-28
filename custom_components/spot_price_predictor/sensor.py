@@ -151,9 +151,16 @@ class PriceForecastSensor(CoordinatorEntity, SensorEntity):
         forecast = data.get("forecast", [])
 
         # Compute week statistics from forecast
+        diag = data.get("pipeline_diagnostics") or {}
         attrs: dict[str, Any] = {
             "current_spot_eur_mwh": data.get("current_spot_eur_mwh"),
             "forecast": forecast,
+            # v2.22.0 FI-SE1 term: mode, whether it ran, and its live score
+            # (issued forecast with and without the term vs published price)
+            "se1_term": {"mode": diag.get("pipeline_se1_mode"),
+                         "applied": diag.get("pipeline_se1_applied"),
+                         "reason": diag.get("pipeline_se1_reason"),
+                         "score": diag.get("pipeline_se1_score")},
             "forecast_hours": len(forecast),
             "operator": self._entry.data.get(CONF_OPERATOR, ""),
             "week_min_eur_kwh": None,

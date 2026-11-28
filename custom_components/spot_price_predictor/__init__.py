@@ -35,7 +35,7 @@ UPLOAD_SCHEMA = vol.Schema({
 })
 
 RETRAIN_SCHEMA = vol.Schema({
-    # Subset of {"seasonal", "spike", "solar"}. Omit for all three.
+    # Subset of {"seasonal", "spike", "solar", "se1"}. Omit for all four.
     vol.Optional("layers"): vol.All(cv.ensure_list, [cv.string]),
     # Fingrid API key for solar layer (otherwise read from FINGRID_API_KEY env).
     vol.Optional("fingrid_api_key"): cv.string,

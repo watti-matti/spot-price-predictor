@@ -18,6 +18,8 @@ from .const import (
     DOMAIN,
     CONF_FINGRID_API_KEY,
     CONF_ENABLE_NEIGHBOR_PRICES,
+    CONF_SE1_TERM,
+    DEFAULT_SE1_TERM,
     CONF_ENABLE_DTACI_DK,
     CONF_OPERATOR,
     CONF_CUSTOM_DAY_RATE,
@@ -78,6 +80,8 @@ from .pv_aware_cvar import (
     price_rel_std_for_lead,
 )
 from . import known_prices as _kp
+from . import se1_term as _se1
+from . import se1_shadow as _se1s
 from . import price_forecast_verifier as _pfv
 from . import pv_nowcast
 from .pv_estimate import (
@@ -138,6 +142,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         self.seller_margin = entry.data.get(CONF_SELLER_MARGIN, DEFAULT_SELLER_MARGIN)
 
         self.enable_neighbor_prices = entry.data.get(CONF_ENABLE_NEIGHBOR_PRICES, False)
+        self.se1_mode = entry.data.get(CONF_SE1_TERM, DEFAULT_SE1_TERM)
+        self._se1_status: dict[str, Any] = {"mode": "off", "applied": False, "reason": "not run"}
         self.has_fingrid = bool(fingrid_key)
         self.enable_dtaci_dk = entry.data.get(
             CONF_ENABLE_DTACI_DK, DEFAULT_ENABLE_DTACI_DK,
@@ -269,6 +275,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # v2.20.3: the forecast as issued before each hour's price was
         # published, persisted in `.storage/<domain>_issued_forecast.json`.
         self._issued: _kp.IssuedForecastLedger | None = None
+        # v2.22.0: live score of the FI-SE1 term (shadow vs published)
+        self._se1_shadow: _se1s.Se1ShadowScore | None = None
+        self._se1_shadow_path: Path | None = None
         self._issued_path: Path | None = None
 
         # Build holiday set
@@ -315,7 +324,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                     _LOGGER.warning("Calibrator-state migration failed (%s); "
                                     "cold-starting under %s", e, storage_dir)
             self._pipeline = Pipeline(data_dir=data_dir,
-                                       storage_dir=storage_dir)
+                                       storage_dir=storage_dir,
+                                       se1_mode=self.se1_mode)
             _LOGGER.info(
                 "Prediction pipeline ready (Ridge β shape %s, AR(1) φ=%.3f)",
                 self._pipeline._ridge_coef.shape,
@@ -1539,6 +1549,15 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Issued forecast: load failed (%s); starting empty", err)
             self._issued = _kp.IssuedForecastLedger()
+        try:
+            base = Path(self.hass.config.path()) / ".storage"
+            self._se1_shadow_path = base / f"{DOMAIN}_se1_shadow.json"
+            raw = (json.loads(self._se1_shadow_path.read_text(encoding="utf-8"))
+                   if self._se1_shadow_path.exists() else None)
+            self._se1_shadow = _se1s.Se1ShadowScore.from_dict(raw)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("SE1 shadow score: load failed (%s); starting empty", err)
+            self._se1_shadow = _se1s.Se1ShadowScore()
 
     def _issued_save(self) -> None:
         if self._issued is None or self._issued_path is None:
@@ -1550,6 +1569,14 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             tmp.replace(self._issued_path)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Issued forecast: save failed: %s", err)
+        if self._se1_shadow is not None and self._se1_shadow_path is not None:
+            try:
+                self._se1_shadow.prune(datetime.now(timezone.utc))
+                tmp = self._se1_shadow_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self._se1_shadow.to_dict()), encoding="utf-8")
+                tmp.replace(self._se1_shadow_path)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("SE1 shadow score: save failed: %s", err)
 
     def _price_verifier_save(self) -> None:
         """Persist verifier state atomically. Best-effort."""
@@ -1632,9 +1659,15 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             # Cross-border neighbor prices
             neighbor_spreads: dict[str, float] | None = None
             neighbor: dict[str, list] = {}
+            se1_active = (self._pipeline is not None
+                          and self._pipeline.se1_mode != "off")
+            nb_all: dict[str, list] = {}
             if self.enable_neighbor_prices:
                 try:
-                    neighbor = await self.api.fetch_neighbor_prices()
+                    # v2.22.0: one fetch serves both; SE2 only feeds the SE1 term
+                    nb_all = await self.api.fetch_neighbor_prices(
+                        ("SE1", "SE2", "SE3") if se1_active else ("SE1", "SE3"))
+                    neighbor = {k: v for k, v in nb_all.items() if k != "se2"}
                     # Use historical FI prices for spread computation (forward-only
                     # spot_prices may not overlap with neighbor historical data)
                     try:
@@ -1648,6 +1681,16 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                                      {k: f"{v:.1f}" for k, v in neighbor_spreads.items()})
                 except Exception as err:
                     _LOGGER.warning("Cross-border data fetch failed: %s", err)
+
+            # v2.22.0: inputs of the SE1 price model (prices of SE1 and its
+            # connected zones, Swedish nuclear outages). A failure only
+            # switches the term off for this cycle.
+            se1_data: dict[str, Any] | None = None
+            if se1_active:
+                try:
+                    se1_data = await self._fetch_se1_data(nb_all, spot_prices)
+                except Exception as err:
+                    _LOGGER.warning("SE1 term inputs unavailable: %s", err)
 
             # Fingrid nuclear data
             nuclear_data: dict[str, float] | None = None
@@ -1835,7 +1878,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                     pipeline_diagnostics, dk_by_date = self._apply_pipeline_pre_dk(
                         forecast, neighbor=neighbor, spot_prices=spot_prices,
                         netload_hourly=netload_hourly, grid_data=nuclear_data,
-                        neighbour_wind=neighbour_wind)
+                        neighbour_wind=neighbour_wind,
+                        weather=weather, se1_data=se1_data)
                 except Exception as e:
                     _LOGGER.warning("Prediction pipeline overwrite failed: %s", e)
                     pipeline_diagnostics = {"error": str(e)}
@@ -2038,6 +2082,51 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 for k in ("wind", "temp")}
         return out
 
+    async def _fetch_se1_data(self, nb_all: dict[str, list],
+                              spot_prices: list[dict[str, Any]]) -> dict[str, Any]:
+        """Prices of SE1, FI, SE2, SE3 (8+ days back) and the SE3 nuclear
+        outage entries for the v2.22.0 SE1 price model."""
+        if not all(nb_all.get(z) for z in ("se1", "se2", "se3")):
+            nb_all = await self.api.fetch_neighbor_prices(("SE1", "SE2", "SE3"))
+        fi_hist = await self.api.fetch_spot_prices_historical(days=9)
+        outages = await self.api.fetch_nuclear_outages_by_area(("SE3",))
+        se3 = outages.get("SE3", [])
+        unknown = _se1.unmapped_se_units(se3)
+        if unknown:
+            _LOGGER.warning("SE1 term: unmapped Swedish nuclear units %s", sorted(unknown))
+        prices = {z.upper(): _se1.hourly_prices(nb_all.get(z, []))
+                  for z in ("se1", "se2", "se3")}
+        prices["FI"] = _se1.hourly_prices(list(fi_hist or []) + list(spot_prices or []))
+        return {"prices": prices, "se3_outages": se3, "outages_ok": bool(se3)}
+
+    def _se1_forecast(self, timestamps, weather, neighbour_wind, se1_data):
+        """(SE1 forecast, lead hours, reason) for the forecast hours. The
+        forecast is None when an input is missing; the term is then off."""
+        import numpy as np
+
+        if not se1_data:
+            return None, None, "SE1 inputs not fetched"
+        if not se1_data.get("outages_ok"):
+            return None, None, "no Swedish nuclear outage messages"
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        hours = [datetime.fromtimestamp(int(t), tz=timezone.utc) for t in
+                 np.asarray(timestamps).astype("datetime64[s]").astype("int64")]
+        wx = _se1.weather_series(weather, neighbour_wind)
+        se3 = se1_data["se3_outages"]
+        u = _se1.se_out_gw(se3, hours)
+        u_now = float(_se1.se_out_gw(se3, [now])[0])
+        inp, reason = _se1.live_inputs(now, hours, se1_data["prices"], wx, u, u_now,
+                                       set(self.holidays))
+        if inp is None:
+            return None, None, reason
+        try:
+            fc = self._pipeline.se1_forecast(inp)
+        except Exception as e:                           # noqa: BLE001
+            return None, None, f"SE1 model failed ({e})"
+        if not np.isfinite(fc).all():
+            return None, None, "non-finite SE1 forecast"
+        return fc, np.asarray(inp["lead"], dtype=float), ""
+
     def _apply_pipeline_pre_dk(
         self,
         forecast: list[dict[str, Any]],
@@ -2046,6 +2135,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         netload_hourly: dict[str, list[dict[str, Any]]] | None = None,
         grid_data: dict[str, float] | None = None,
         neighbour_wind: dict[str, Any] | None = None,
+        weather: list[dict[str, Any]] | None = None,
+        se1_data: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, dict]]:
         """Run the L1+L2+L3+L4+floor prediction pipeline plus fan-chart
         sampling and write the result into every row of ``forecast``.
@@ -2127,7 +2218,18 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 grid_data.get("nuclear_max24_mw"))
         except Exception as e:
             _LOGGER.debug("nuclear deficit unavailable (%s)", e)
+        # v2.22.0 SE1 price forecast for the FI-SE1 term (None: term off)
+        se1_fc, se1_lead, se1_reason = None, None, "off"
+        if self._pipeline.se1_mode != "off":
+            se1_fc, se1_lead, se1_reason = self._se1_forecast(
+                timestamps, weather, neighbour_wind, se1_data)
+            if se1_fc is None:
+                _LOGGER.info("SE1 term not applied this cycle: %s", se1_reason)
+        self._se1_status = {"mode": self._pipeline.se1_mode,
+                            "applied": se1_fc is not None,
+                            "reason": se1_reason}
         out = self._pipeline.compute_forecast(
+            se1_eur_mwh=se1_fc, lead_h=se1_lead,
             timestamps=timestamps,
             wind=wind, solar=solar, temp=temp,
             recent_fi_residuals={"lag168": lag168},
@@ -2142,6 +2244,19 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         )
         pipeline_mean = out["mean_eur_mwh"]
         published = _kp.published_by_hour(spot_prices)
+
+        # v2.22.0: score the issued forecast with and without the SE1 term
+        if self._se1_shadow is not None:
+            try:
+                self._se1_shadow.reconcile(published)
+                if "se1_eur_mwh" in out:
+                    hrs = [_iso_to_naive_ts(f["timestamp"]).replace(tzinfo=timezone.utc)
+                           for f in forecast]
+                    self._se1_shadow.record(
+                        datetime.now(timezone.utc), [_kp.hour_key(h) for h in hrs], hrs,
+                        out["fi_without_se1_eur_mwh"], out["fi_with_se1_eur_mwh"], published)
+            except Exception as e:                       # noqa: BLE001
+                _LOGGER.debug("SE1 shadow score skipped: %s", e)
 
         # Record the MODEL-ONLY forecast (no L3 AR term, no bias
         # correction) for hours beyond the published horizon; a later cycle
@@ -2182,13 +2297,15 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             current = {"spot_eur_mwh": float(pipeline_mean[i]),
                        **{f"{q}_eur_mwh": float(out[f"{q}_eur_mwh"][i])
                           for q in ("P5", "P25", "P50", "P75", "P95")}}
+            if "se1_eur_mwh" in out:
+                current.update({k: float(out[k][i]) for k in _kp.SE1_FIELDS})
             fc = current
             origin = "issued"
             if known is not None:
                 kept = self._issued.get(key) if (self._issued and key) else None
-                if kept and "spot_eur_mwh" in kept:
-                    fc = {**current, **{k: v for k, v in kept.items()
-                                        if k.endswith("_eur_mwh")}}
+                # Issued values win; SE1 fields are shown only as issued
+                fc, was_issued = _kp.shown_forecast(current, kept)
+                if was_issued:
                     f["forecast_issued_at"] = kept.get("issued_at")
                 else:
                     origin = "recomputed"
@@ -2243,6 +2360,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 local_date = None
             for q in ("P5", "P25", "P50", "P75", "P95"):
                 f[f"{q}_eur_mwh"] = float(fc[f"{q}_eur_mwh"])
+            # v2.22.0: the SE1 term beside the forecast (shadow: not applied)
+            for k in _kp.SE1_FIELDS:
+                if k in fc:
+                    f[k] = round(float(fc[k]), 4)
             day_consumer = consumer
             if known is not None:
                 f["published_spot_eur_mwh"] = round(float(known), 4)
@@ -2312,6 +2433,12 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             "pipeline_nuclear_deficit_gw": nuclear_deficit,
             "pipeline_wind_capacity_mw": grid_data.get("wind_capacity_mw"),
             "pipeline_solar_capacity_mw": grid_data.get("solar_capacity_mw"),
+            # v2.22.0 FI-SE1 term: mode, whether it ran this cycle, and why not
+            "pipeline_se1_mode": self._se1_status.get("mode"),
+            "pipeline_se1_applied": self._se1_status.get("applied"),
+            "pipeline_se1_reason": self._se1_status.get("reason"),
+            "pipeline_se1_score": (self._se1_shadow.summary()
+                                   if self._se1_shadow is not None else None),
         }
         return diagnostics, dk_by_date
 

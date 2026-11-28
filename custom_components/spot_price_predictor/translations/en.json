@@ -55,7 +55,8 @@
           "custom_energy_tax": "Energy tax (EUR/kWh)",
           "enable_neighbor_prices": "Enable cross-border price data",
           "enable_dtaci_dk": "Enable DtACI online calibration (adaptive D(k) prediction intervals + bias correction)",
-          "fingrid_api_key": "Fingrid API key"
+          "fingrid_api_key": "Fingrid API key",
+          "se1_term": "FI-SE1 price coupling (v2.22): off, shadow (shown beside the forecast, not applied) or on"
         }
       }
     }

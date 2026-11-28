@@ -76,9 +76,28 @@ def known_until(published: dict[str, float]) -> datetime | None:
 ISSUED_FIELDS: tuple[str, ...] = (
     "spot_eur_mwh", "P5_eur_mwh", "P25_eur_mwh", "P50_eur_mwh",
     "P75_eur_mwh", "P95_eur_mwh",
+    # v2.22.0 FI-SE1 term, as issued (present only while the term runs)
+    "se1_eur_mwh", "se1_weight", "fi_with_se1_eur_mwh", "fi_without_se1_eur_mwh",
 )
+SE1_FIELDS: tuple[str, ...] = ISSUED_FIELDS[6:]
 ISSUED_SCHEMA_VERSION = 1
 ISSUED_KEEP_HOURS = 72          # keep 3 days of past hours for charts
+
+
+def shown_forecast(current: dict[str, float],
+                   kept: dict[str, Any] | None) -> tuple[dict[str, float], bool]:
+    """The forecast fields to show for an hour whose price is PUBLISHED.
+
+    `current` is this cycle's forecast (computed after publication), `kept`
+    the issued-forecast ledger entry. Returns (fields, issued): with a kept
+    entry the issued values win (issued=True); without one the current
+    forecast is shown and flagged recomputed (issued=False). The v2.22 SE1
+    fields are shown only as issued: a recomputed SE1 value is dropped,
+    because it would compare the term with a price it already knew."""
+    fc = {k: v for k, v in current.items() if k not in SE1_FIELDS}
+    if kept and "spot_eur_mwh" in kept:
+        return {**fc, **{k: v for k, v in kept.items() if k in ISSUED_FIELDS}}, True
+    return fc, False
 
 
 class IssuedForecastLedger:

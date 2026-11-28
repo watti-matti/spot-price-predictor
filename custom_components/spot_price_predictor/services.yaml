@@ -57,8 +57,9 @@ retrain_models:
     layers:
       name: Layers to retrain
       description: >
-        Subset of {seasonal, spike, solar}. If omitted, all three are
-        retrained. The "solar" layer requires a Fingrid API key.
+        Subset of {seasonal, spike, solar, se1}. If omitted, all four are
+        retrained. The "solar" layer requires a Fingrid API key. "se1"
+        refits the SE1 price model and keeps the FI-SE1 gate.
       required: false
       example: '["seasonal", "spike"]'
       selector:
@@ -68,6 +69,7 @@ retrain_models:
             - "seasonal"
             - "spike"
             - "solar"
+            - "se1"
     fingrid_api_key:
       name: Fingrid API key (solar layer only)
       description: >

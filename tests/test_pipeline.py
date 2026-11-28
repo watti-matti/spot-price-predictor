@@ -734,3 +734,64 @@ def test_workday_flag_moves_the_forecast_at_the_local_boundary(
     b = p.compute_forecast(mon_local, **base)["mean_eur_mwh"]
     assert not np.allclose(a, b)
     assert coef > 0.0
+
+
+# ── v2.22.0 FI-SE1 term ───────────────────────────────────────────
+
+
+def _se1_case(tmp_path: Path, mode: str):
+    data_dir = REPO / "custom_components" / "spot_price_predictor" / "data"
+    p = pipeline_mod.Pipeline(data_dir=data_dir, storage_dir=tmp_path / mode, se1_mode=mode)
+    ts = _hourly_timestamps(48)
+    n = len(ts)
+    args = (ts, np.full(n, 6.0), np.zeros(n), np.full(n, 5.0))
+    base = p.compute_forecast(*args, enable_fan_chart=False)
+    s1 = base["mean_eur_mwh"] + np.linspace(-40, 40, n)        # SE1 below and above FI
+    lead = np.arange(1, n + 1, dtype=float)
+    out = p.compute_forecast(*args, enable_fan_chart=True, se1_eur_mwh=s1, lead_h=lead)
+    return p, base, out, s1
+
+
+def test_se1_shadow_leaves_the_forecast_unchanged(tmp_path: Path) -> None:
+    p, base, out, s1 = _se1_case(tmp_path, "shadow")
+    assert p.se1_mode == "shadow"
+    assert np.allclose(out["mean_eur_mwh"], base["mean_eur_mwh"])
+    assert np.allclose(out["fi_without_se1_eur_mwh"], base["mean_eur_mwh"])
+    assert not np.allclose(out["fi_with_se1_eur_mwh"], base["mean_eur_mwh"])
+    assert out["se1_mode"] == "shadow"
+
+
+def test_se1_on_applies_the_gated_term(tmp_path: Path) -> None:
+    p, base, out, s1 = _se1_case(tmp_path, "on")
+    R = base["mean_eur_mwh"]
+    assert np.allclose(out["mean_eur_mwh"], out["fi_with_se1_eur_mwh"])
+    moved = out["mean_eur_mwh"] - R
+    assert np.all(np.sign(moved[s1 > R + 1]) > 0)              # pulled up towards SE1 above
+    assert np.all(out["se1_weight"] >= 0)
+    far = (R - s1) > 35                                        # FI well above SE1: almost no pull
+    assert np.all(np.abs(moved[far]) < 0.1 * np.abs((s1 - R)[far]))
+
+
+def test_se1_off_and_missing_inputs(tmp_path: Path) -> None:
+    p, base, out, s1 = _se1_case(tmp_path, "off")
+    assert p.se1_mode == "off" and "se1_eur_mwh" not in out
+    q = _make_pipeline(tmp_path / "x")                         # default shadow
+    ts = _hourly_timestamps(24)
+    o = q.compute_forecast(ts, np.full(24, 6.0), np.zeros(24), np.full(24, 5.0))
+    assert "se1_eur_mwh" not in o                              # no SE1 forecast given: nothing
+
+
+def test_se1_fingerprint_changes_only_when_on(tmp_path: Path) -> None:
+    data_dir = REPO / "custom_components" / "spot_price_predictor" / "data"
+    fp = {m: pipeline_mod.Pipeline(data_dir=data_dir, storage_dir=tmp_path / m,
+                                   se1_mode=m).model_fingerprint for m in ("off", "shadow", "on")}
+    assert fp["off"] == fp["shadow"] != fp["on"]
+
+
+def test_se1_missing_artifact_disables_the_term(tmp_path: Path) -> None:
+    import shutil
+    data_dir = tmp_path / "data"
+    shutil.copytree(REPO / "custom_components" / "spot_price_predictor" / "data", data_dir)
+    (data_dir / "se1_model_default.json").unlink()
+    p = pipeline_mod.Pipeline(data_dir=data_dir, storage_dir=tmp_path / "s", se1_mode="on")
+    assert p.se1_mode == "off"
