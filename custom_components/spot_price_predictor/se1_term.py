@@ -373,10 +373,16 @@ def live_inputs(now: datetime, hours: Sequence[datetime],
             return None, f"weather {k} missing for some forecast hours"
         wx[k] = np.asarray(v, dtype=float)
         if k != "ghi":
+            # The origin day's mean over the WHOLE local day, as in training
+            # (past hours as observed, the rest as forecast). Needs the hours
+            # before `now`: with only the rest of the day the mean is a
+            # different quantity (v2.22.0 got the list trimmed to `now`).
+            # Too few hours turn the term off rather than change its input.
             today = [series.get(t) for t in day_hours(d0)]
             today = [x for x in today if x is not None and math.isfinite(x)]
-            if len(today) < 12:
-                return None, f"weather {k}: origin day too short"
+            if len(today) < MIN_DAY_HOURS:
+                return None, (f"weather {k}: origin day has {len(today)} hours, "
+                              f"needs {MIN_DAY_HOURS}")
             wx0[k] = sum(today) / len(today)
     u = np.asarray(se_out, dtype=float)
     if u.shape != (len(hrs),) or not np.isfinite(u).all():

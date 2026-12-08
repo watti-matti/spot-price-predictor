@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api_client import ApiClientError, SpotPriceApiClient
+from .api_client import ApiClientError, SpotPriceApiClient, weather_from
 from .const import (
     DOMAIN,
     CONF_FINGRID_API_KEY,
@@ -1638,8 +1638,16 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         """Fetch data from APIs and run model inference."""
         _LOGGER.info("Update started")
         try:
-            # Fetch weather (always)
-            weather = await self.api.fetch_weather()
+            # Fetch weather (always). v2.22.2: one past day is included for
+            # the SE1 term, whose "today" weather mean covers the whole
+            # Helsinki day from local midnight, as in training. Before, it
+            # got the list trimmed to `now`, so it ran only until local noon
+            # and averaged only the rest of the day. Everything else gets the
+            # list from 00:00 UTC today, exactly as before.
+            weather_with_past = await self.api.fetch_weather(past_days=1)
+            weather = weather_from(
+                weather_with_past,
+                datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0))
 
             # v2.21.0: wind at the neighbour sites the model declares (one
             # request). A failure only drops the input: the model then uses
@@ -1649,7 +1657,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                         if self._pipeline is not None else None)
             if nw_areas:
                 try:
-                    neighbour_wind = await self.api.fetch_neighbour_wind(nw_areas)
+                    # one past day for the SE1 term's origin-day mean;
+                    # every consumer aligns this series by time
+                    neighbour_wind = await self.api.fetch_neighbour_wind(
+                        nw_areas, past_days=1)
                 except Exception as err:
                     _LOGGER.warning("Neighbour wind unavailable: %s", err)
 
@@ -1879,7 +1890,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                         forecast, neighbor=neighbor, spot_prices=spot_prices,
                         netload_hourly=netload_hourly, grid_data=nuclear_data,
                         neighbour_wind=neighbour_wind,
-                        weather=weather, se1_data=se1_data)
+                        # the SE1 term only: the untrimmed list with the
+                        # past day, NOT `weather` (trimmed to `now`)
+                        weather=weather_with_past, se1_data=se1_data)
                 except Exception as e:
                     _LOGGER.warning("Prediction pipeline overwrite failed: %s", e)
                     pipeline_diagnostics = {"error": str(e)}

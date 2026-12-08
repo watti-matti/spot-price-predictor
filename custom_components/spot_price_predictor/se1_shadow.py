@@ -18,7 +18,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
-SCHEMA_VERSION = 1
+# 2 (v2.22.2): restarts the score. Version-1 totals were scored with the
+# origin-day weather mean taken over the rest of the day only (the live list
+# was trimmed to `now`), not over the whole day the study used.
+SCHEMA_VERSION = 2
 ORIGIN_HOUR_UTC = 6
 TOP_PRICE = 123.5                 # study's top-10 % threshold (EUR/MWh)
 KEEP_DAYS = 9                     # a snapshot matures within 170 h
