@@ -28,8 +28,8 @@ generations differ:
 
 | checkout | ships |
 |---|---|
-| local main checkout | v2.20.3 — it has not been pulled since; `origin/main` is at v2.22.1 |
-| this worktree | v2.22.1: v2.21.0 neighbour wind + v2.22.0 SE1 term in shadow mode (all released) |
+| local main checkout | v2.20.3 — it has not been pulled since; `origin/main` is at v2.22.2 |
+| this worktree | v2.22.2: v2.21.0 neighbour wind + v2.22.0 SE1 term in shadow mode, fed the whole origin day's weather since v2.22.2 (all released) |
 
 Several study numbers differ *only* because of this. **Always state
 which generation a figure came from**, and pair every artifact with its
