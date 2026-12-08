@@ -193,6 +193,11 @@ FITS = {
     # Step 3: neighbour price levels in L2 (v2.21 recipe + SE1/SE3/EE level, x calm)
     "WN+gate_cap_s9_dtl_b3_nwc_nl3":  ("WN", "gate", True, 9),   # held levels (control)
     "WN+gate_cap_s9_dtl_b3_nwc_nf3":  ("WN", "gate", True, 9),   # SE1/EE forecast levels
+    # Step 4: a deep-cold term in L2
+    "WN+gate_cap_s9_dtl_b3_nwc_cd1":  ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3_nwc_cd3":  ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3_nwc_cdh":  ("WN", "gate", True, 9),
+    "WN+gate_cap_s9_dtl_b3_nwc_cda":  ("WN", "gate", True, 9),
 }
 # Step 3 forecast arms: the SE1 and EE level for the target day comes from
 # studies/exp_neighbour_price_model.py (out-of-sample, monthly refit).
@@ -216,6 +221,54 @@ RES_LOAD = {"WN+gate_cap_s9_dtl_b3_nwc_rlp": "poly",
             "WN_cap_s9_dtl_b3_nwc_rlsx": "soft",
             "WN_cap_s9_dtl_b3_nwc_rlpx_lin": "lin"}
 RL_KNOTS_Q, RL_SOFT_W = (0.5, 0.75, 0.9), 0.5
+# Step 4: a deep-cold term in L2, from studies/results/whole_state_attribution.md.
+# The ridge's temperature feature is the LINEAR anomaly Y_temp, so no
+# coefficient can produce the +88 to +93 EUR/MWh under-forecast that holdout
+# found below -2 C. These arms add hinge columns, all constrained >= 0
+# (colder cannot lower the price):
+#   cd1  one hinge on raw temperature at -2 C -- the knot the holdout's
+#        residual bent at
+#   cd3  hinges at +2 / -2 / -6 C: a piecewise-linear cold curve whose
+#        >= 0 coefficients make it convex and monotone
+#   cdh  ONE hinge at +17 C, which is the ordinary heating-demand threshold
+#        `hdd` already used as a nuclear modulator. THE CONTROL: it asks
+#        whether any heating-demand level term would do, or whether the
+#        threshold has to be at deep cold.
+#   cda  hinges on the temperature ANOMALY at 3 and 8 degrees below normal,
+#        the form the rest of the weather block uses. Distinguishes "cold
+#        for the calendar" from "cold in absolute terms".
+# THE HINGE IS NOT SWEPT OUT OF THE L1, and that is the whole
+# specification. A first run removed it along with the nuclear block, so
+# the hinge had to REPLACE the 53-bin annual curve rather than correct it.
+# One to three parameters cannot, and the diagnostics said so plainly: the
+# annual curve collapsed (P_week sd 12.71 -> 7.74 for cd1, -> 5.93 for
+# cdh), L1 replication fell from 0.754 to 0.582 and 0.066, the linear
+# temperature coefficient was absorbed (-3.74 -> -1.63), the nuclear term
+# was cannibalised (deficit*one to zero, deficit*gate 25 -> 44), and every
+# arm lost 3 to 4 EUR/MWh against the recipe on a two-month smoke window.
+# So L1 keeps the historical annual curve and the hinge fits only the
+# cold-dependent residual that the LINEAR anomaly term leaves behind,
+# which is what the holdout actually found. `--cold-in-l1` restores the
+# swept behaviour for anyone who wants to reproduce that failure.
+COLD = {
+    "WN+gate_cap_s9_dtl_b3_nwc_cd1": "k1",
+    "WN+gate_cap_s9_dtl_b3_nwc_cd3": "k3",
+    "WN+gate_cap_s9_dtl_b3_nwc_cdh": "hdd",
+    "WN+gate_cap_s9_dtl_b3_nwc_cda": "an2",
+}
+COLD_KNOTS = {"k1": (-2.0,), "k3": (2.0, -2.0, -6.0), "hdd": (17.0,),
+              "an2": (-3.0, -8.0)}
+
+
+def cold_cols(mode, T_, Yt_):
+    """Deep-cold hinge columns in units of 10 degrees (coefficients >= 0).
+
+    `an2` hinges on the anomaly, every other mode on raw temperature.
+    """
+    if not mode:
+        return []
+    src = Yt_ if mode == "an2" else T_
+    return [np.maximum(0.0, k - src) / 10.0 for k in COLD_KNOTS[mode]]
 # Neighbour wind in L2 (Step 1). Per area the turbine-curve wind proxy
 # (as for FI), deseasonalised like the FI wind. Training uses analysis
 # weather, scoring the weather as issued for the lead. Upper bound 0:
@@ -554,6 +607,9 @@ def main() -> None:
     ap.add_argument("--ar-fits", default="", help="fits that also get L3 AR arms")
     ap.add_argument("--train-from", default=None, help="training window start (UTC date)")
     ap.add_argument("--eval-start", default=None, help="first scored month (UTC date)")
+    ap.add_argument("--cold-in-l1", action="store_true",
+                    help="sweep the cold hinge out of the L1 target too "
+                         "(reproduces the failed first specification)")
     ap.add_argument("--gate-mid", type=float, default=GATE_MID)
     ap.add_argument("--gate-width", type=float, default=GATE_WIDTH)
     args = ap.parse_args()
@@ -599,7 +655,8 @@ def main() -> None:
 
     # Issued weather for SCORING (honest lead dependence): per lead N the
     # forecast issued N days before; training keeps the analysis weather.
-    base_wx = {"rho": rho, "seff": seff, "Yt": Yt, "hdd": hdd, "calm": calm}
+    base_wx = {"rho": rho, "seff": seff, "Yt": Yt, "hdd": hdd, "calm": calm,
+               "T": T}
     iw = None
     if args.issued_weather is not None:
         I = pd.read_parquet(args.issued_weather)
@@ -616,6 +673,7 @@ def main() -> None:
             iw["Yt"][L - 1] = TL - sd.compute_seasonal_part(ts, SEASONAL["components"]["temp"])
             iw["hdd"][L - 1] = np.maximum(0.0, 17.0 - TL) / 10.0
             iw["calm"][L - 1] = 1.0 - 1 / (1 + np.exp(-(WL - 7.5) / 1.5))
+            iw["T"][L - 1] = TL
         print(f"issued weather: {np.isfinite(iw['rho'][0]).mean():.0%} of hours have lead-1 values")
     wx_fallback = {"n": 0, "total": 0}
 
@@ -880,6 +938,11 @@ def main() -> None:
             k_rl = {None: 0, "lin": 1, "poly": 3, "soft": 3}[rl_mode]
             lo.update({nb_f + k_nuc + j: 0.0 for j in range(k_rl)})   # more RL, higher price
             rl_train = rl_cols(rl_mode, RLM["rl_tr"]) if rl_mode else []
+            cold_mode = COLD.get(f)
+            k_cold = len(COLD_KNOTS[cold_mode]) if cold_mode else 0
+            # colder cannot lower the price
+            lo.update({nb_f + k_nuc + k_rl + j: 0.0 for j in range(k_cold)})
+            cold_train = cold_cols(cold_mode, T, Yt)
             hi = {I_WIND: 0.0, I_SOLAR: 0.0}
             hi.update({nb_nn + j: 0.0 for j in range(k_nw)})   # neighbour wind lowers the price
             g_tr = np.zeros(n)                          # gate, refined below
@@ -897,7 +960,8 @@ def main() -> None:
                     g_tr = gate(pf.apply_floor(seas + Xb @ cb))
                 for _ in range(GATE_ITERS if nucterm and "gate" in NUC_FORMS[nucterm] else 1):
                     mods = {"one": 1.0, "hdd": hdd, "calm": calm, "gate": g_tr}
-                    X = np.column_stack([Xb] + nuc_columns(nucterm, deficit, mods) + rl_train)
+                    X = np.column_stack([Xb] + nuc_columns(nucterm, deficit, mods)
+                                        + rl_train + cold_train)
                     cf = bounded_ridge(X[ok], Y[ok], ALPHA, lo=lo, hi=hi)
                     g_tr = gate(pf.apply_floor(seas + Xb @ cf[:nb_f]))
                 return cf, X, g_tr
@@ -911,7 +975,10 @@ def main() -> None:
                 if "W" in target:
                     adj += cf[I_WIND] * X[:, I_WIND] + cf[I_SOLAR] * X[:, I_SOLAR] + cf[I_TEMP] * Yt
                 if "N" in target:
-                    adj += X[:, nb_f:] @ cf[nb_f:]
+                    # the cold hinge stays OUT unless --cold-in-l1: see COLD
+                    end = (X.shape[1] if (args.cold_in_l1 or not k_cold)
+                           else nb_f + k_nuc + k_rl)
+                    adj += X[:, nb_f:end] @ cf[nb_f:end]
                 comp = fit_l1((fi - adj)[tr], ts[tr], smooth, hourly)
                 seas_new = seas_part(ts, comp)
                 delta = float(np.nanmax(np.abs(seas_new - seas)))
@@ -932,9 +999,11 @@ def main() -> None:
                         .get(NEIGH_WIND.get(f), []))
                      + ([f"deficit*{m}" for m in NUC_FORMS[nucterm]] if nucterm else [])
                      + {None: [], "lin": ["rl_z"], "poly": ["rl_z", "rl_z2", "rl_z3"],
-                        "soft": [f"rl_sp{q}" for q in RL_KNOTS_Q]}[rl_mode])
+                        "soft": [f"rl_sp{q}" for q in RL_KNOTS_Q]}[rl_mode]
+                     + ([f"cold_{k:+.0f}" for k in COLD_KNOTS[cold_mode]]
+                        if cold_mode else []))
             models[f] = (comp, seas, cf)
-            NBF[f] = (nb_f, nn_cols, nn_q, nw_cols, rl_mode)
+            NBF[f] = (nb_f, nn_cols, nn_q, nw_cols, rl_mode, cold_mode)
             if f in ar_fits:
                 eta = fi - pf.apply_floor(seas + X @ cf)
                 e0, e1 = eta[:-1], eta[1:]
@@ -1041,7 +1110,7 @@ def main() -> None:
                     yw, ys = rho_h - S["wind"][hh], seff_h - S["solar"][hh]
                 pub = hh - 168 <= p0 + PUBLISHED_AHEAD_H
                 lagv = np.where(pub, np.nan_to_num((fi - seas)[hh - 168]), 0.0)
-                nb_f, nn_cols_f, nn_q, nw_cols_f, rl_mode_f = NBF[f]
+                nb_f, nn_cols_f, nn_q, nw_cols_f, rl_mode_f, cold_mode_f = NBF[f]
                 src = np.minimum(day_ord[hh] - 1, day_ord[p0])   # latest published day
                 known = {z: nn_day[z][np.maximum(src, 0)] for z in nn_day}
                 if f in NEIGH_FC:
@@ -1072,6 +1141,7 @@ def main() -> None:
                     rl_h = RLM["rl"](wx("hdd", hh), rho_h, np.full(len(hh), wcap[p0]),
                                      d_rl, np.full(len(hh), nref_v[p0]), hh)
                     cols = cols + rl_cols(rl_mode_f, rl_h)
+                cols = cols + cold_cols(cold_mode_f, wx("T", hh), wx("Yt", hh))
                 raw = pf.apply_floor(pre + (np.column_stack(cols) @ cf[nb_f:] if cols else 0.0))
                 if f in LEVEL or f in BLEND:
                     s_h, dt_h = shape_part(ts[hh], comp)
@@ -1152,6 +1222,14 @@ def main() -> None:
                         "nuclear_measure": args.nuclear},
            "variants": {}, "dm_vs_RAW": {}, "segments": {}, "fits": {},
            "replication": {}}
+    # Temperature bands at the scored hours. Without these the harness
+    # cannot answer whether a weather term helps in the weather it was
+    # built for -- the question Step 4's cold hinge needed settled.
+    _Th = T[R["t"].values]
+    TEMPB = {"gt+5": _Th > 5.0, "0..+5": (_Th > 0.0) & (_Th <= 5.0),
+             "-2..0": (_Th > -2.0) & (_Th <= 0.0),
+             "-5..-2": (_Th > -5.0) & (_Th <= -2.0), "le-5": _Th <= -5.0}
+
     base = "RAW"
     eb = (R[base] - R["act"]).abs().groupby(R["o"]).mean()
     for v in vname:
@@ -1179,6 +1257,7 @@ def main() -> None:
                          (R[v] - R["act"]).abs().groupby(R["lead_day"]).mean().items()},
             "month": {k: float(g_) for k, g_ in
                       (R[v] - R["act"]).abs().groupby(R["month"]).mean().items()},
+            "temp": {nm: metrics(v, m_)["mae"] for nm, m_ in TEMPB.items()},
         }
     for f in FITS:
         out["fits"][f] = {
@@ -1190,7 +1269,9 @@ def main() -> None:
             "blend_amplitude_last": fitlog[f][-1].get("blend_amplitude"),
             "ar_phi_last": fitlog[f][-1].get("ar_phi"),
             "coef_path": {c: [r["coef"].get(c, 0.0) for r in fitlog[f]]
-                          for c in fitlog[f][-1]["coef"] if c.startswith(("Y_wind", "Y_solar", "Y_temp", "deficit"))},
+                          for c in fitlog[f][-1]["coef"]
+                          if c.startswith(("Y_wind", "Y_solar", "Y_temp",
+                                           "deficit", "cold"))},
         }
 
     # replication of the annual curve on the last training set, disjoint years
