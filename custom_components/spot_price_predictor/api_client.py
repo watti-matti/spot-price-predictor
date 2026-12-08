@@ -71,11 +71,17 @@ class SpotPriceApiClient:
     # Open-Meteo weather forecast
     # ------------------------------------------------------------------
 
-    async def fetch_weather(self) -> list[dict[str, float]]:
+    async def fetch_weather(self, past_days: int = 0) -> list[dict[str, float]]:
         """Fetch weather forecasts from Open-Meteo for all Finnish locations.
 
         Returns a list of dicts (one per hour) with keys:
-        wind_weighted, solar_weighted, temp_weighted.
+        wind_weighted, solar_weighted, temp_weighted, timestamp.
+
+        The list starts at 00:00 UTC of the current day, or `past_days`
+        days earlier. The v2.22 SE1 term asks for one past day: its
+        "today" weather mean covers the whole Helsinki day from local
+        midnight (22:00 or 21:00 UTC the day before), as in training.
+        Use `weather_from()` to recover the list from 00:00 UTC today.
         """
         location_data: list[dict[str, list[float]]] = []
 
@@ -89,6 +95,8 @@ class SpotPriceApiClient:
                 "forecast_days": 8,
                 "timezone": "UTC",
             }
+            if past_days:
+                params["past_days"] = int(past_days)
             try:
                 async with self._session.get(API_OPENMETEO_FORECAST, params=params) as resp:
                     resp.raise_for_status()
@@ -125,7 +133,8 @@ class SpotPriceApiClient:
         n_hours = min(
             len(ld["wind"]) for ld in location_data
         )
-        n_hours = min(n_hours, FORECAST_HOURS + 24)  # cap
+        # cap; the past days come on top, so they never cut the far end
+        n_hours = min(n_hours, FORECAST_HOURS + 24 * (1 + int(past_days or 0)))
 
         # Open-Meteo returns the hourly grid starting at 00:00 UTC of the
         # current day (timezone=UTC, no start_hour), NOT at the current
@@ -175,7 +184,7 @@ class SpotPriceApiClient:
         return result
 
     async def fetch_neighbour_wind(
-        self, areas: dict[str, list[dict[str, float]]],
+        self, areas: dict[str, list[dict[str, float]]], past_days: int = 0,
     ) -> dict[str, Any]:
         """Wind forecast at the neighbour wind sites, in ONE Open-Meteo
         request for every site.
@@ -197,6 +206,11 @@ class SpotPriceApiClient:
             "forecast_days": 8,
             "timezone": "UTC",
         }
+        if past_days:
+            # Consumers align this series BY TIME, so past rows only add
+            # hours: the SE1 term's origin-day mean needs the whole
+            # Helsinki day (v2.22.2).
+            params["past_days"] = int(past_days)
         try:
             async with self._session.get(API_OPENMETEO_FORECAST, params=params) as resp:
                 resp.raise_for_status()
@@ -731,3 +745,27 @@ class SpotPriceApiClient:
             result.append(normalized)
 
         return result
+
+
+def weather_from(rows: list[dict[str, Any]], start_utc: datetime) -> list[dict[str, Any]]:
+    """The `fetch_weather()` rows at or after `start_utc` (UTC), in order.
+
+    v2.22.2: the coordinator fetches one past day for the SE1 term and uses
+    this to give every other consumer exactly the list it had before (from
+    00:00 UTC today). Rows without a readable timestamp are kept, so a
+    payload without timestamps passes through unchanged.
+    """
+    start = start_utc.astimezone(timezone.utc)
+    out = []
+    for row in rows or []:
+        ts = row.get("timestamp")
+        try:
+            t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            out.append(row)
+            continue
+        if t >= start:
+            out.append(row)
+    return out
