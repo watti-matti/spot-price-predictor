@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.22.1-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.22.2-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.22.2** — **the SE1 term gets the whole day's weather.** It was given the weather only from the current hour onward, so it switched itself off from noon to midnight (Helsinki time) and, in the morning, compared against the rest of the day's average instead of the whole day's, as it was trained. It now runs at every hour on the input it was trained on. The SE1 live score restarts from zero, so the four weeks before switching to `on` count from this upgrade. The forecast itself is unchanged. See [docs/RELEASE_NOTES_v2.22.2.md](docs/RELEASE_NOTES_v2.22.2.md).
 - **v2.22.1** — **the Fingrid API key is labelled recommended.** The setup and settings screens called it optional, which undersold it: without a key the nuclear term never activates and Fingrid's day-ahead consumption, wind and solar forecasts are not fetched. The key stays optional. No model change. See [docs/RELEASE_NOTES_v2.22.1.md](docs/RELEASE_NOTES_v2.22.1.md).
 - **v2.22.0** — **the Finnish forecast tied to an SE1 price forecast, in shadow mode.**
   - **What's new:** an hourly price forecast for northern Sweden (SE1), and a term that pulls the Finnish forecast towards it except when the Finnish forecast is clearly above SE1 (Finland short, importing at the limit). The weight falls to zero smoothly, with no threshold.
