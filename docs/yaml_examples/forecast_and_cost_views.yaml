@@ -1,0 +1,439 @@
+# ════════════════════════════════════════════════════════════════════════
+# Spot Price Predictor — two minimal views: 7-day forecast and cost by
+# usage duration
+# ════════════════════════════════════════════════════════════════════════
+#
+# Every number on these two views comes from Spot Price Predictor itself.
+# Nothing reads another integration's entities directly. The published
+# prices are the integration's own conversion of your Nordpool entity
+# (configured in the integration), so no Nordpool entity id appears here.
+#
+# How to use:
+#   A. As a dashboard: Settings → Dashboards → Add Dashboard → New
+#      dashboard from scratch → ⋮ → Edit → ⋮ → Raw configuration editor →
+#      replace everything with this file → Save.
+#   B. In an existing dashboard: Add Card → Manual, and paste one card from
+#      under `views[n].cards[0]` (or copy a whole view into your `views:`).
+#
+# Requires: custom:apexcharts-card (HACS → Frontend).
+#
+# Entities (default names; rename here if yours differ):
+#   sensor.spot_price_predictor_price_forecast
+#       forecast[]: timestamp, consumer_eur_kwh, sell_eur_kwh*, wind, temp,
+#                   solar; week_avg_eur_kwh, week_avg_effective_eur_kwh*
+#   sensor.spot_price_predictor_spot_electricity_price
+#       timeline[]: published consumer price (spot + margin + transfer +
+#                   tax + VAT), today and, after ~14:00, tomorrow
+#   sensor.spot_price_predictor_spot_electricity_selling_price
+#       timeline[]: published selling price (spot − PV commission)
+#   sensor.spot_price_predictor_duration_forecast
+#       daily_forecast[]: date, dk_cheap_eur_kwh[24], dk_peak_eur_kwh[24],
+#                         dk_cheap_pv_eur_kwh[24]*
+#   * present only when PV is configured. Without PV those series are
+#     simply empty and the "own price" header shows no value; delete them.
+#
+# Honesty rules these views keep:
+#   • The published price and the forecast are separate series. The
+#     forecast is never spliced onto the published price, so where both
+#     exist you can see how far off the forecast was.
+#   • Prices are not clipped at zero. Negative published prices show as
+#     negative.
+#   • Published prices arrive in 15-minute steps; they are averaged to
+#     the hour so they compare like with like against the hourly forecast.
+# ════════════════════════════════════════════════════════════════════════
+title: Spot Price Predictor
+views:
+  # ── View 1: 7-day price forecast ──────────────────────────────────────
+  - title: Forecast
+    path: forecast
+    icon: mdi:chart-line
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Electricity price, published and forecast (c/kWh)
+              show_states: true
+              colorize_states: true
+            graph_span: 7d
+            span:
+              start: day
+            now:
+              show: true
+              label: Now
+            apex_config:
+              chart:
+                height: 320
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                x:
+                  format: ddd dd.MM HH:mm
+            yaxis:
+              - id: price
+                min: ~0
+                decimals: 1
+                apex_config:
+                  forceNiceScale: true
+            series:
+              # Header figures (not drawn)
+              - entity: sensor.spot_price_predictor_spot_electricity_price
+                name: Now
+                transform: return x * 100
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+              - entity: sensor.spot_price_predictor_price_forecast
+                attribute: week_avg_eur_kwh
+                name: Forecast 7-day average
+                transform: return x * 100
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+              - entity: sensor.spot_price_predictor_price_forecast
+                attribute: week_avg_effective_eur_kwh
+                name: Own price 7-day average (with PV)
+                transform: return x * 100
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+              # Drawn series
+              - entity: sensor.spot_price_predictor_spot_electricity_price
+                name: Buy price, published
+                yaxis_id: price
+                type: area
+                curve: stepline
+                color: '#3b82f6'
+                opacity: 0.35
+                stroke_width: 2
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  in_header: false
+                data_generator: |
+                  const tl = entity.attributes.timeline || [];
+                  const byHour = {};
+                  for (const t of tl) {
+                    const v = Number(t.price_eur_kwh);
+                    if (!t.timestamp || Number.isNaN(v)) continue;
+                    const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
+                    (byHour[h] = byHour[h] || []).push(v);
+                  }
+                  return Object.keys(byHour).map(Number).sort((a, b) => a - b)
+                    .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Buy price, forecast
+                yaxis_id: price
+                type: line
+                curve: stepline
+                color: '#3b82f6'
+                stroke_width: 2
+                stroke_dash: 4
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  in_header: false
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.consumer_eur_kwh != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
+              - entity: sensor.spot_price_predictor_spot_electricity_selling_price
+                name: Sell price, published
+                yaxis_id: price
+                type: area
+                curve: stepline
+                color: '#16a34a'
+                opacity: 0.25
+                stroke_width: 2
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  in_header: false
+                data_generator: |
+                  const tl = entity.attributes.timeline || [];
+                  const byHour = {};
+                  for (const t of tl) {
+                    const v = Number(t.price_eur_kwh);
+                    if (!t.timestamp || Number.isNaN(v)) continue;
+                    const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
+                    (byHour[h] = byHour[h] || []).push(v);
+                  }
+                  return Object.keys(byHour).map(Number).sort((a, b) => a - b)
+                    .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Sell price, forecast
+                yaxis_id: price
+                type: line
+                curve: stepline
+                color: '#16a34a'
+                stroke_width: 2
+                stroke_dash: 4
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  in_header: false
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.sell_eur_kwh != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.sell_eur_kwh * 100]);
+
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: What the forecast is built on — Finnish weather
+            graph_span: 7d
+            span:
+              start: day
+            now:
+              show: true
+              label: Now
+            apex_config:
+              chart:
+                height: 220
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                x:
+                  format: ddd dd.MM HH:mm
+            yaxis:
+              - id: wind
+                min: 0
+                max: ~15
+                decimals: 0
+                apex_config:
+                  title:
+                    text: Wind (m/s)
+              - id: temp
+                opposite: true
+                decimals: 0
+                apex_config:
+                  title:
+                    text: Temperature (°C)
+              - id: solar
+                show: false
+                min: 0
+                max: ~600
+            series:
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Wind at 120 m (weighted over Finnish wind farms)
+                yaxis_id: wind
+                type: line
+                curve: smooth
+                color: '#f97316'
+                stroke_width: 2
+                unit: m/s
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.wind != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.wind]);
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Temperature (weighted over Finland)
+                yaxis_id: temp
+                type: line
+                curve: smooth
+                color: '#2563eb'
+                stroke_width: 2
+                unit: °C
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.temp != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Solar irradiance (weighted over Finland)
+                yaxis_id: solar
+                type: area
+                curve: smooth
+                color: '#facc15'
+                opacity: 0.25
+                stroke_width: 1
+                unit: W/m²
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.solar != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.solar]);
+
+  # ── View 2: daily cost by usage duration ─────────────────────────────
+  # D(k) = the average price of a day's k cheapest (or priciest) hours:
+  # what running a k-hour load at the best (or worst) time would cost.
+  # Days whose prices are published use the published prices.
+  - title: Cost by duration
+    path: cost-by-duration
+    icon: mdi:cash-multiple
+    type: panel
+    cards:
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          title: Daily cost by usage duration (c/kWh) — dashed plain, solid with PV
+        graph_span: 7d
+        span:
+          start: day
+        apex_config:
+          chart:
+            height: 520
+            toolbar:
+              show: false
+            zoom:
+              enabled: false
+          legend:
+            position: bottom
+          markers:
+            size: 4
+          xaxis:
+            tickAmount: 7
+            labels:
+              formatter: |
+                EVAL:function (v) {
+                  const d = new Date(v);
+                  return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                }
+          tooltip:
+            shared: true
+            x:
+              format: dddd dd.MM
+        yaxis:
+          - id: dk
+            min: ~0
+            decimals: 1
+            apex_config:
+              forceNiceScale: true
+        series:
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Priciest 4 h
+            yaxis_id: dk
+            color: '#ef4444'
+            stroke_width: 2
+            stroke_dash: 5
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_peak_eur_kwh', K = 4;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Day average (24 h)
+            yaxis_id: dk
+            color: '#a78bfa'
+            stroke_width: 2
+            stroke_dash: 5
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_eur_kwh', K = 24;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Cheapest 4 h
+            yaxis_id: dk
+            color: '#facc15'
+            stroke_width: 2
+            stroke_dash: 5
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_eur_kwh', K = 4;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Cheapest 1 h
+            yaxis_id: dk
+            color: '#22d3ee'
+            stroke_width: 2
+            stroke_dash: 5
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_eur_kwh', K = 1;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Day average (24 h), with PV
+            yaxis_id: dk
+            color: '#a78bfa'
+            stroke_width: 3
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_pv_eur_kwh', K = 24;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Cheapest 8 h, with PV
+            yaxis_id: dk
+            color: '#16a34a'
+            stroke_width: 3
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_pv_eur_kwh', K = 8;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Cheapest 4 h, with PV
+            yaxis_id: dk
+            color: '#facc15'
+            stroke_width: 3
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_pv_eur_kwh', K = 4;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+          - entity: sensor.spot_price_predictor_duration_forecast
+            name: Cheapest 1 h, with PV
+            yaxis_id: dk
+            color: '#22d3ee'
+            stroke_width: 3
+            unit: c/kWh
+            float_precision: 1
+            data_generator: |
+              const FIELD = 'dk_cheap_pv_eur_kwh', K = 1;
+              return (entity.attributes.daily_forecast || [])
+                .filter(d => (d[FIELD] || []).length >= K)
+                .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
