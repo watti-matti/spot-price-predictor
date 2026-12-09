@@ -66,3 +66,24 @@ def test_no_clipping_and_no_splicing():
         # a forecast series reads only forecast rows, never the published timeline
         if "forecast" in s["name"].lower():
             assert "timeline" not in code and "hass.states" not in code, s["name"]
+
+
+def test_every_line_stops_where_its_data_ends():
+    """apexcharts-card defaults to `extend_to: end`, drawing the last value
+    flat to the end of the window: a price that does not exist."""
+    for s in _series():
+        if "data_generator" in s:
+            assert s.get("extend_to") is False, s["name"]
+
+
+def test_no_dashed_lines():
+    for s in _series():
+        assert "stroke_dash" not in s, s["name"]
+
+
+def test_legends_show_no_end_of_window_values():
+    """apexcharts-card's legend value defaults to the series' LAST point,
+    a price at the end of the window that reads as current."""
+    for s in _series():
+        if "data_generator" in s:
+            assert (s.get("show") or {}).get("legend_value") is False, s["name"]
