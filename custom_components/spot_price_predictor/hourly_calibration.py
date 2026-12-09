@@ -249,7 +249,7 @@ class HourlyFanChartCalibrator:
     PRIOR (model-based, calibrated on training tail); DtACI bands are
     the POSTERIOR calibration based on realised coverage.
 
-    Realised coverage (v2.22.3). Each instance records, once warm,
+    Realised coverage (v2.22.4). Each instance records, once warm,
     whether the actual fell inside the band it held before the update.
     These instances see one outcome per HOUR, so the D(k) default of 30
     outcomes would be 30 hours. ``realised_window`` keeps 720 (30 days,
@@ -263,7 +263,7 @@ class HourlyFanChartCalibrator:
 
     Both settings come from the code, not from saved state: ``from_dict``
     re-applies them, so state saved with the 30-outcome default (or with
-    no outcome list, before v2.22.3) loads and keeps its recent outcomes.
+    no outcome list, before v2.22.4) loads and keeps its recent outcomes.
     """
     target_coverages: tuple[float, ...] = (0.5, 0.9)
     window: int = 720           # ~30 days of hourly conformity scores
@@ -319,7 +319,7 @@ class HourlyFanChartCalibrator:
         `realised_min_n` warm hours exist; `realised_n` counts them).
         `adaptive_level` is 1 - effective_alpha, the level the calibrator
         is currently aiming for: a working parameter, not a coverage.
-        Before v2.22.3 it was reported as `effective_coverage`."""
+        Before v2.22.4 it was reported as `effective_coverage`."""
         return {
             tc: {
                 "realised_coverage":  self.realised_coverage(tc),
@@ -370,7 +370,7 @@ class HourlyFanChartCalibrator:
 
 
 # The quantity RefitMonitor counts. State saved without it (before
-# v2.22.3) counted the adaptive level 1 - effective_alpha instead.
+# v2.22.4) counted the adaptive level 1 - effective_alpha instead.
 REFIT_SIGNAL = "realised_coverage"
 
 
@@ -387,7 +387,7 @@ class RefitMonitor:
     Default: drift > 5 pp from target for 14 consecutive days at hourly
     cadence (336 hours), one observation per reconciled hour.
 
-    v2.22.3: the observation is the MEASURED share of the last 720 warm
+    v2.22.4: the observation is the MEASURED share of the last 720 warm
     hours inside the 0.9 band (`HourlyFanChartCalibrator`), not the
     adaptive level 1 - effective_alpha it used to receive. The threshold
     and the reset rule were kept after checking them on the measured
@@ -466,7 +466,7 @@ class RefitMonitor:
         if d.get("signal") == REFIT_SIGNAL:
             obj._consecutive = int(d.get("_consecutive", 0))
             obj._refit_recommended = bool(d.get("_refit_recommended", False))
-        # else: pre-v2.22.3 state counted the adaptive level; its streak
+        # else: pre-v2.22.4 state counted the adaptive level; its streak
         # and flag say nothing about measured coverage, so they restart.
         # The trigger history is kept as a record.
         return obj

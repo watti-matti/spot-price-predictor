@@ -1,6 +1,6 @@
 # Hourly fan drift monitor on measured coverage: 720-hour window, 5 pp / 336 h rule kept
 
-**Result.** For the v2.22.3 drift monitor, which now watches the *measured* share of hours inside the 0.9 fan band, a **720-hour outcome window** works with the existing **5 pp drift / 336 consecutive hours** rule.
+**Result.** For the v2.22.4 drift monitor, which now watches the *measured* share of hours inside the 0.9 fan band, a **720-hour outcome window** works with the existing **5 pp drift / 336 consecutive hours** rule.
 - **False alarms:** 1 in 16 simulated run-years of a well-calibrated stream.
 - **Windows of 168 or 336 hours** raised 8 and 4 false alarms in the same 16 run-years.
 - **A 1440-hour window** was quiet but missed 2 of the 3 real miscalibrations.
@@ -24,7 +24,7 @@ Alarms per run. Each run is 2 years.
 
 | signal | sd (calm) | calm (8 runs) | shift (3) | creep (3) |
 |---|---|---|---|---|
-| adaptive level 1 − α_eff (pre-v2.22.3) | 4.8 pp | 0 ×8 | 0 0 0 | 0 0 0 |
+| adaptive level 1 − α_eff (pre-v2.22.4) | 4.8 pp | 0 ×8 | 0 0 0 | 0 0 0 |
 | measured, W = 168 h | 3.9 pp | 2 0 1 1 0 1 2 1 | 1 1 3 | 2 2 1 |
 | measured, W = 336 h | 2.7 pp | 1 0 1 0 0 0 2 0 | 2 1 3 | 0 0 2 |
 | **measured, W = 720 h** | **1.6 pp** | **0 0 1 0 0 0 0 0** | **1 1 1** | **0 0 0** |
@@ -47,5 +47,5 @@ Over the calm runs the measured coverage averages 91.1 %.
 - **Settings:**
   - `realised_window = 720` and `realised_min_n = 168` for the hourly fan instances. That is 30 days, matching the score window and the D(k) bundles.
   - The monitor rule is unchanged.
-- **The monitor now steps once per reconciled hour.** Before v2.22.3 it stepped once per `update_with_actuals` call. The coordinator makes that call once per day-ahead batch, so "336 hours" used to mean 336 days.
+- **The monitor now steps once per reconciled hour.** Before v2.22.4 it stepped once per `update_with_actuals` call. The coordinator makes that call once per day-ahead batch, so "336 hours" used to mean 336 days.
 - **Caveat:** these are simulated errors. Tune the false-alarm rate again once the live installation has accumulated a few months of measured outcomes.

@@ -1168,7 +1168,7 @@ class Pipeline:
                 hours = (ts.astype("datetime64[s]").astype("int64")
                          // 3600) % 24
         # Drift is watched on the MEASURED coverage of the 0.9 band, one
-        # observation per reconciled hour (v2.22.3). Before, the monitor
+        # observation per reconciled hour (v2.22.4). Before, the monitor
         # saw the adaptive level 1 - effective_alpha once per batch, and
         # a batch is a whole day-ahead day, so its "336 hours" were days.
         drift_tc = next((tc for tc in self._fan.instances

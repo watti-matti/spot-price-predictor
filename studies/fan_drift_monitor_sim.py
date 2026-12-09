@@ -1,6 +1,6 @@
-"""Window and threshold for the hourly fan drift monitor (v2.22.3).
+"""Window and threshold for the hourly fan drift monitor (v2.22.4).
 
-Since v2.22.3 RefitMonitor watches the MEASURED share of hours inside the
+Since v2.22.4 RefitMonitor watches the MEASURED share of hours inside the
 0.9 fan band instead of the adaptive level 1 - effective_alpha. This
 simulation picks the outcome window for that share and checks that the
 monitor's 5 pp / 336 h rule still behaves on it.

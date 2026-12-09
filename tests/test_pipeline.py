@@ -797,9 +797,9 @@ def test_se1_missing_artifact_disables_the_term(tmp_path: Path) -> None:
     assert p.se1_mode == "off"
 
 
-# ── v2.22.3: the fan drift monitor watches MEASURED coverage ───────
+# ── v2.22.4: the fan drift monitor watches MEASURED coverage ───────
 #
-# Before v2.22.3 RefitMonitor received `effective_coverage`, i.e.
+# Before v2.22.4 RefitMonitor received `effective_coverage`, i.e.
 # 1 - effective_alpha of the 0.9 fan instance: the level the calibrator
 # was aiming for, not how often the band held the price. It was also fed
 # once per update_with_actuals call, and the coordinator calls that once
@@ -843,7 +843,7 @@ def test_drift_monitor_quiet_on_well_calibrated_stream(tmp_path: Path) -> None:
 def test_drift_monitor_fires_on_miscalibrated_band(tmp_path: Path) -> None:
     """A 0.9 band that cannot adapt (step sizes 0) and whose errors then
     shrink tenfold covers ~100 % of hours. The adaptive level stays at
-    exactly 0.90, so the pre-v2.22.3 monitor never fired here; the
+    exactly 0.90, so the pre-v2.22.4 monitor never fired here; the
     measured share does, after 14 days of drift counted in HOURS."""
     p = _make_pipeline(tmp_path)
     p._fan.instances[0.9] = _dtaci_mod.DtACI(
@@ -890,7 +890,7 @@ def test_fan_diagnostics_name_the_adaptive_level(tmp_path: Path) -> None:
 
 
 def test_pre_v2_22_3_calibration_state_loads(tmp_path: Path) -> None:
-    """State written before v2.22.3: fan instances without `hits` (or with
+    """State written before v2.22.4: fan instances without `hits` (or with
     the 30-outcome default), and a monitor whose streak counted the
     adaptive level. Both load; the outcome window becomes 720 with the
     recent outcomes kept; the old streak and flag restart."""
@@ -902,7 +902,7 @@ def test_pre_v2_22_3_calibration_state_loads(tmp_path: Path) -> None:
     old_hits = {}
     for k, inst in fan["instances"].items():
         old_hits[float(k)] = inst["hits"][-30:]
-        if k.startswith("0.5"):          # pre-v2.22.3: no outcome fields
+        if k.startswith("0.5"):          # pre-v2.22.4: no outcome fields
             del inst["hits"], inst["realised_window"]
         else:                            # v2.22.3 D(k) default of 30
             inst["hits"] = inst["hits"][-30:]
