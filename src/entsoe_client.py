@@ -11,6 +11,7 @@ Datasets used by SPP studies:
   A65  total load: A01 day-ahead forecast, A31 week-ahead, A16 realised (MW)
   A72  hydro reservoir filling              (MWh, weekly)
   A68  installed capacity per type          (MW, yearly)
+  A75  actual generation per production type (MW, hourly or 15 min)
 
 Responses are parsed into UTC-indexed pandas Series. Curve type A03
 (repeated values omitted) is forward-filled within each period.
@@ -61,14 +62,20 @@ def _ns(root) -> dict:
     return {"n": root.tag.split("}")[0].strip("{")}
 
 
-def parse_timeseries(xml: bytes, value_tag: str) -> pd.Series:
-    """Parse every TimeSeries/Period of a market document into one Series."""
+def parse_timeseries(xml: bytes, value_tag: str, require: str | None = None) -> pd.Series:
+    """Parse every TimeSeries/Period of a market document into one Series.
+
+    `require`: keep only TimeSeries that carry this child element (A75 puts
+    generation under inBiddingZone_Domain and pumping consumption under
+    outBiddingZone_Domain in the same document)."""
     root = ET.fromstring(xml)
     ns = _ns(root)
     if root.tag.endswith("Acknowledgement_MarketDocument"):
         raise EntsoeNoData("no data for this query")
     parts = []
     for ts in root.findall("n:TimeSeries", ns):
+        if require and ts.find(f"n:{require}", ns) is None:
+            continue
         curve = ts.findtext("n:curveType", default="A01", namespaces=ns)
         for per in ts.findall("n:Period", ns):
             start = pd.Timestamp(per.findtext("n:timeInterval/n:start", namespaces=ns))
@@ -131,7 +138,7 @@ class EntsoeClient:
         raise EntsoeError(err)
 
     def _chunked(self, params: dict, value_tag: str, start: datetime, end: datetime,
-                 days: int = 365, zipped: bool = False) -> pd.Series:
+                 days: int = 365, zipped: bool = False, require: str | None = None) -> pd.Series:
         parts, t = [], start
         while t < end:
             u = min(end, t + timedelta(days=days))
@@ -141,11 +148,11 @@ class EntsoeClient:
                     with zipfile.ZipFile(io.BytesIO(raw)) as z:
                         for name in z.namelist():
                             try:
-                                parts.append(parse_timeseries(z.read(name), value_tag))
+                                parts.append(parse_timeseries(z.read(name), value_tag, require))
                             except EntsoeNoData:
                                 pass
                 else:
-                    parts.append(parse_timeseries(raw, value_tag))
+                    parts.append(parse_timeseries(raw, value_tag, require))
             except EntsoeNoData:
                 pass
             t = u
@@ -184,3 +191,12 @@ class EntsoeClient:
                            "in_Domain": ZONES[to_zone]}, "quantity", start, end)
         return s.resample("1h").mean() if len(s) else s
 
+    def actual_generation(self, zone: str, psr_type: str, start: datetime,
+                          end: datetime) -> pd.Series:
+        """A75 realised generation of one production type (psrType, e.g. B19
+        wind onshore, B14 nuclear, B12 hydro reservoir, B11 run-of-river,
+        B07 oil shale), hourly mean MW. Pumping consumption is excluded."""
+        s = self._chunked({"documentType": "A75", "processType": "A16",
+                           "in_Domain": ZONES[zone], "psrType": psr_type},
+                          "quantity", start, end, require="inBiddingZone_Domain.mRID")
+        return s.resample("1h").mean() if len(s) else s

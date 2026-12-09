@@ -6,6 +6,7 @@
   Nord Pool UMM nuclear unavailability, every message version (keyless)
   Nord Pool UMM transmission unavailability, every message version (keyless)
   ENTSO-E A11  realised physical flows on the Finnish borders
+  ENTSO-E A75  realised generation per type (SE wind/nuclear/hydro, NO4, EE)
 
 The ENTSO-E key is read from a local env file into this process only and
 is never printed. Output: <out>/market_*.parquet (gitignored data_store).
@@ -32,6 +33,11 @@ from src import umm_history as um     # noqa: E402
 PRICE_ZONES = ("SE1", "SE2", "SE3", "SE4", "EE", "LV", "LT", "DE_LU", "PL", "NO4", "DK1")
 LOAD_ZONES = ("FI", "SE1", "SE2", "SE3", "SE4", "EE")
 FLOW_BORDERS = (("SE1", "FI"), ("NO4", "FI"), ("FI", "EE"), ("SE3", "FI"))
+GENERATION = (("SE1", "B19"), ("SE1", "B12"), ("SE1", "B11"),
+              ("SE2", "B19"), ("SE2", "B12"), ("SE2", "B11"),
+              ("SE3", "B19"), ("SE3", "B14"), ("SE3", "B12"), ("SE3", "B11"),
+              ("SE4", "B19"), ("NO4", "B12"), ("NO4", "B19"),
+              ("EE", "B07"), ("EE", "B19"))
 RESERVOIR_ZONES = ("SE1", "SE2", "SE3", "SE4", "NO1", "NO2", "NO3", "NO4", "NO5", "FI")
 
 
@@ -113,6 +119,11 @@ def main() -> None:
         save(many([f"{a}>{b}" for a, b in pairs],
                   lambda cl, ab: cl.physical_flows(*ab.split(">"), start, end)),
              args.out, "flows")
+    if "generation" in only:
+        print("A75 realised generation per type", flush=True)
+        save(many([f"{z}_{p}" for z, p in GENERATION],
+                  lambda cl, zp: cl.actual_generation(*zp.split("_"), start, end)),
+             args.out, "generation")
     print(f"ENTSO-E requests: {sum(c.requests_made for c in clients)}")
 
 

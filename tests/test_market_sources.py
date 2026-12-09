@@ -94,3 +94,19 @@ def test_umm_uses_only_versions_published_by_the_origin():
     assert um.unavailable_mw(late, hrs, "SE3")[0] == 1000      # v2 extension now known
     before_cancel = um.as_known_at(_msgs(), pd.Timestamp("2026-01-03", tz="UTC"))
     assert um.unavailable_mw(before_cancel, hrs, "SE3")[0] == 500   # b still active, a ends 20.1.
+
+
+def test_a75_keeps_generation_and_drops_pumping_consumption():
+    """A75 documents carry generation (inBiddingZone_Domain) and pumping
+    consumption (outBiddingZone_Domain) in one document; only the first
+    may be read as generation."""
+    def ts(domain, v):
+        return (f"<TimeSeries><{domain}>X</{domain}><curveType>A01</curveType>"
+                "<Period><timeInterval><start>2026-11-01T23:00Z</start>"
+                "<end>2026-11-02T00:00Z</end></timeInterval><resolution>PT60M</resolution>"
+                f"<Point><position>1</position><quantity>{v}</quantity></Point></Period></TimeSeries>")
+    doc = (f'<GL_MarketDocument xmlns="{NS}">'
+           + ts("inBiddingZone_Domain.mRID", 900) + ts("outBiddingZone_Domain.mRID", 50)
+           + "</GL_MarketDocument>").encode()
+    s = ec.parse_timeseries(doc, "quantity", require="inBiddingZone_Domain.mRID")
+    assert list(s.values) == [900.0]
