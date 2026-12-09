@@ -248,12 +248,30 @@ class HourlyFanChartCalibrator:
     Composes with v2.5.14's GPD POT fan chart — the GPD bands are the
     PRIOR (model-based, calibrated on training tail); DtACI bands are
     the POSTERIOR calibration based on realised coverage.
+
+    Realised coverage (v2.22.4). Each instance records, once warm,
+    whether the actual fell inside the band it held before the update.
+    These instances see one outcome per HOUR, so the D(k) default of 30
+    outcomes would be 30 hours. ``realised_window`` keeps 720 (30 days,
+    the same span as the score window and the D(k) bundles), and
+    ``realised_min_n`` reports nothing before 168 outcomes (one week).
+    Hourly outcomes are strongly autocorrelated, so a shorter window is
+    much noisier than its length suggests: in a simulation of a
+    well-calibrated stream (studies/results/fan_drift_monitor_sim.md)
+    the 0.9 share had a standard deviation of 3.9 pp over 168 h, 2.7 pp
+    over 336 h and 1.6 pp over 720 h.
+
+    Both settings come from the code, not from saved state: ``from_dict``
+    re-applies them, so state saved with the 30-outcome default (or with
+    no outcome list, before v2.22.4) loads and keeps its recent outcomes.
     """
     target_coverages: tuple[float, ...] = (0.5, 0.9)
     window: int = 720           # ~30 days of hourly conformity scores
     min_warmup: int = 24
     eta: float = 5.0
     rho: float = 0.99
+    realised_window: int = 720  # 30 days of hourly hit/miss outcomes
+    realised_min_n: int = 168   # report realised coverage after 1 week
     instances: dict[float, _dtaci_mod.DtACI] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -265,7 +283,18 @@ class HourlyFanChartCalibrator:
                     min_warmup=self.min_warmup,
                     eta=self.eta,
                     rho=self.rho,
+                    realised_window=self.realised_window,
                 )
+        else:
+            for inst in self.instances.values():
+                self._apply_realised_window(inst)
+
+    def _apply_realised_window(self, inst: _dtaci_mod.DtACI) -> None:
+        """Give `inst` this calibrator's outcome window, keeping the most
+        recent outcomes it already holds."""
+        if inst.realised_window != self.realised_window:
+            inst.realised_window = int(self.realised_window)
+            inst.hits = deque(inst.hits, maxlen=inst.realised_window)
 
     def predict_bands(self, forecast: float) -> dict[float, tuple[float, float]]:
         """For each target coverage, return (lower, upper) band edges."""
@@ -279,11 +308,24 @@ class HourlyFanChartCalibrator:
         for inst in self.instances.values():
             inst.update(float(forecast), float(actual))
 
-    def diagnostics(self) -> dict[float, dict[str, float]]:
+    def realised_coverage(self, target_coverage: float) -> float | None:
+        """Measured share of recent warm hours whose actual fell inside
+        the `target_coverage` band; None before `realised_min_n` hours."""
+        inst = self.instances[target_coverage]
+        return inst.realised_coverage(self.realised_min_n)
+
+    def diagnostics(self) -> dict[float, dict[str, float | int | None]]:
+        """Per band. `realised_coverage` is measured (None until
+        `realised_min_n` warm hours exist; `realised_n` counts them).
+        `adaptive_level` is 1 - effective_alpha, the level the calibrator
+        is currently aiming for: a working parameter, not a coverage.
+        Before v2.22.4 it was reported as `effective_coverage`."""
         return {
             tc: {
+                "realised_coverage":  self.realised_coverage(tc),
+                "realised_n":         len(inst.hits),
+                "adaptive_level":     float(inst.effective_coverage),
                 "effective_alpha":    float(inst.effective_alpha),
-                "effective_coverage": float(inst.effective_coverage),
                 "current_half_width": float(inst.current_half_width),
                 "dominant_gamma":     float(inst.dominant_gamma),
                 "weight_entropy_bits": float(inst.weight_entropy_bits),
@@ -299,6 +341,8 @@ class HourlyFanChartCalibrator:
             "min_warmup": self.min_warmup,
             "eta":        self.eta,
             "rho":        self.rho,
+            "realised_window": self.realised_window,
+            "realised_min_n":  self.realised_min_n,
             "instances":  {str(tc): inst.to_dict()
                            for tc, inst in self.instances.items()},
         }
@@ -313,12 +357,21 @@ class HourlyFanChartCalibrator:
             rho=float(d.get("rho", 0.99)),
             instances={},
         )
+        # realised_window / realised_min_n deliberately come from the code,
+        # not from `d` (see the class docstring).
         for k, ser in d.get("instances", {}).items():
-            obj.instances[float(k)] = _dtaci_mod.DtACI.from_dict(ser)
+            inst = _dtaci_mod.DtACI.from_dict(ser)
+            obj._apply_realised_window(inst)
+            obj.instances[float(k)] = inst
         return obj
 
 
 # ── 3. Refit-recommendation monitor ───────────────────────────────
+
+
+# The quantity RefitMonitor counts. State saved without it (before
+# v2.22.4) counted the adaptive level 1 - effective_alpha instead.
+REFIT_SIGNAL = "realised_coverage"
 
 
 @dataclass
@@ -332,7 +385,21 @@ class RefitMonitor:
     whether to run the offline refit script.
 
     Default: drift > 5 pp from target for 14 consecutive days at hourly
-    cadence (336 hours). Anything below that is normal sampling noise.
+    cadence (336 hours), one observation per reconciled hour.
+
+    v2.22.4: the observation is the MEASURED share of the last 720 warm
+    hours inside the 0.9 band (`HourlyFanChartCalibrator`), not the
+    adaptive level 1 - effective_alpha it used to receive. The threshold
+    and the reset rule were kept after checking them on the measured
+    share (studies/results/fan_drift_monitor_sim.md): a 720-hour share
+    moves at most 0.14 pp per hour, so it does not flap around the
+    threshold, and an extra hysteresis band changed no alarm count. On a
+    simulated well-calibrated stream the monitor fired once in 16
+    run-years. After a 30-day tripling of the error scale it fired in 3
+    of 3 runs, each time about 20 days after the scale fell back, when the
+    bands were too wide (share ~98 %); DtACI absorbed the rise itself.
+    ``None`` (too few outcomes yet) is skipped and leaves the
+    counter where it was.
     """
     target_coverage: float = 0.9
     drift_pp: float = 0.05
@@ -341,8 +408,10 @@ class RefitMonitor:
     _refit_recommended: bool = False
     _trigger_history: list = field(default_factory=list)
 
-    def observe(self, realised_coverage: float, timestamp_iso: str | None = None
-                ) -> None:
+    def observe(self, realised_coverage: float | None,
+                timestamp_iso: str | None = None) -> None:
+        if realised_coverage is None:
+            return
         deviation = abs(float(realised_coverage) - self.target_coverage)
         if deviation > self.drift_pp:
             self._consecutive += 1
@@ -377,6 +446,7 @@ class RefitMonitor:
     def to_dict(self) -> dict:
         return {
             "kind": "RefitMonitor",
+            "signal": REFIT_SIGNAL,
             "target_coverage": self.target_coverage,
             "drift_pp":        self.drift_pp,
             "persistence_steps": self.persistence_steps,
@@ -392,7 +462,11 @@ class RefitMonitor:
             drift_pp=float(d.get("drift_pp", 0.05)),
             persistence_steps=int(d.get("persistence_steps", 336)),
         )
-        obj._consecutive = int(d.get("_consecutive", 0))
-        obj._refit_recommended = bool(d.get("_refit_recommended", False))
         obj._trigger_history = list(d.get("_trigger_history", []))
+        if d.get("signal") == REFIT_SIGNAL:
+            obj._consecutive = int(d.get("_consecutive", 0))
+            obj._refit_recommended = bool(d.get("_refit_recommended", False))
+        # else: pre-v2.22.4 state counted the adaptive level; its streak
+        # and flag say nothing about measured coverage, so they restart.
+        # The trigger history is kept as a record.
         return obj
