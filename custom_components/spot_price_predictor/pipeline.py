@@ -1167,11 +1167,25 @@ class Pipeline:
             if ts.shape[0] >= n:
                 hours = (ts.astype("datetime64[s]").astype("int64")
                          // 3600) % 24
+        # Drift is watched on the MEASURED coverage of the 0.9 band, one
+        # observation per reconciled hour (v2.22.3). Before, the monitor
+        # saw the adaptive level 1 - effective_alpha once per batch, and
+        # a batch is a whole day-ahead day, so its "336 hours" were days.
+        drift_tc = next((tc for tc in self._fan.instances
+                         if abs(tc - 0.9) < 1e-9), None)
+        now_iso = datetime.now(timezone.utc).isoformat()
         for i in range(n):
             if hours is not None:
                 self._bias.update(float(predicted[i]), float(actual[i]),
                                   int(hours[i]))
             self._fan.update(float(predicted[i]),  float(actual[i]))
+            if drift_tc is not None:
+                self._refit.observe(
+                    realised_coverage=self._fan.realised_coverage(drift_tc),
+                    timestamp_iso=(str(np.asarray(timestamps)[i]
+                                       .astype("datetime64[s]")) + "Z"
+                                   if hours is not None else now_iso),
+                )
         # The AR anchor: the error at the LATEST hour of the batch, after
         # the per-hour bias correction, so AR carries only the transient
         # part. With timestamps, the anchor also records its hour, and the
@@ -1187,16 +1201,7 @@ class Pipeline:
             else:
                 self._last_eta = float(actual[n - 1] - predicted[n - 1])
 
-        # Watch realised coverage of the 0.9 band for drift
         diag = self._fan.diagnostics()
-        for tc, d in diag.items():
-            if abs(tc - 0.9) < 1e-9:
-                self._refit.observe(
-                    realised_coverage=d["effective_coverage"],
-                    timestamp_iso=datetime.now(timezone.utc).isoformat(),
-                )
-                break
-
         return {
             "bias_warm":            self._bias.warm,
             "bias_estimate":        self._bias.bias_estimate,

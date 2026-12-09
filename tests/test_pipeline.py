@@ -795,3 +795,143 @@ def test_se1_missing_artifact_disables_the_term(tmp_path: Path) -> None:
     (data_dir / "se1_model_default.json").unlink()
     p = pipeline_mod.Pipeline(data_dir=data_dir, storage_dir=tmp_path / "s", se1_mode="on")
     assert p.se1_mode == "off"
+
+
+# ── v2.22.3: the fan drift monitor watches MEASURED coverage ───────
+#
+# Before v2.22.3 RefitMonitor received `effective_coverage`, i.e.
+# 1 - effective_alpha of the 0.9 fan instance: the level the calibrator
+# was aiming for, not how often the band held the price. It was also fed
+# once per update_with_actuals call, and the coordinator calls that once
+# per day-ahead batch, so its "336 hours" were 336 days. These tests pin
+# the measured signal, the per-hour cadence and the state migration.
+
+
+def _feed_days(p, days: int, scale_by_day, seed: int = 0,
+               start_day: int = 0) -> None:
+    """Feed `days` day-ahead batches of 24 hours, as the coordinator does.
+    Errors are iid N(0, scale_by_day(day))."""
+    rng = np.random.default_rng(seed)
+    start = datetime(2026, 1, 1)
+    for d in range(start_day, start_day + days):
+        ts = np.array([np.datetime64(start + timedelta(days=d, hours=h), "s")
+                       for h in range(24)])
+        pred = np.full(24, 50.0)
+        act = pred + rng.normal(0.0, scale_by_day(d), size=24)
+        p.update_with_actuals(pred, act, timestamps=ts)
+
+
+def test_fan_instances_keep_30_days_of_hourly_outcomes(tmp_path: Path) -> None:
+    p = _make_pipeline(tmp_path)
+    for inst in p._fan.instances.values():
+        assert inst.realised_window == 720
+    assert p._fan.realised_min_n == 168
+
+
+def test_drift_monitor_quiet_on_well_calibrated_stream(tmp_path: Path) -> None:
+    p = _make_pipeline(tmp_path)
+    _feed_days(p, 120, lambda d: 5.0)
+    assert not p._refit.refit_recommended
+    assert p._refit.trigger_history == []
+    cov = p._fan.realised_coverage(0.9)
+    assert cov is not None and abs(cov - 0.9) < 0.05
+    diag = p._fan.diagnostics()[0.9]
+    assert diag["realised_coverage"] == pytest.approx(cov)
+    assert diag["realised_n"] == 720
+
+
+def test_drift_monitor_fires_on_miscalibrated_band(tmp_path: Path) -> None:
+    """A 0.9 band that cannot adapt (step sizes 0) and whose errors then
+    shrink tenfold covers ~100 % of hours. The adaptive level stays at
+    exactly 0.90, so the pre-v2.22.3 monitor never fired here; the
+    measured share does, after 14 days of drift counted in HOURS."""
+    p = _make_pipeline(tmp_path)
+    p._fan.instances[0.9] = _dtaci_mod.DtACI(
+        target_coverage=0.9, gammas=(0.0,), window=720, min_warmup=24,
+        realised_window=720)
+    _feed_days(p, 30, lambda d: 10.0)
+    assert not p._refit.refit_recommended
+    _feed_days(p, 20, lambda d: 1.0, seed=1, start_day=30)
+    assert p._fan.diagnostics()[0.9]["adaptive_level"] == pytest.approx(0.9)
+    # the 720-hour share passes 95 % after ~15 days of narrow errors
+    assert p._fan.realised_coverage(0.9) > 0.95
+    # counted per HOUR: a per-batch count would be at most 5 here
+    assert p._refit.consecutive_drift_hours > 24
+    assert not p._refit.refit_recommended
+    _feed_days(p, 15, lambda d: 1.0, seed=2, start_day=50)
+    assert p._refit.refit_recommended
+    hist = p._refit.trigger_history
+    assert len(hist) == 1 and hist[0]["realised_coverage"] > 0.95
+    assert hist[0]["timestamp"].startswith("2026-")
+
+
+def test_drift_monitor_skips_unmeasured_hours() -> None:
+    mon = _hc_mod.RefitMonitor(persistence_steps=5)
+    for _ in range(4):
+        mon.observe(0.70)
+    for _ in range(100):
+        mon.observe(None)          # not enough outcomes yet: no evidence
+    assert mon.consecutive_drift_hours == 4
+    assert not mon.refit_recommended
+    mon.observe(0.70)
+    assert mon.refit_recommended
+
+
+def test_fan_diagnostics_name_the_adaptive_level(tmp_path: Path) -> None:
+    p = _make_pipeline(tmp_path)
+    out = p.update_with_actuals(np.array([50.0]), np.array([55.0]))
+    d = out["fan_diagnostics"][0.9]
+    assert d["realised_coverage"] is None          # nothing measured yet
+    assert d["realised_n"] == 0
+    # the level moves on the first update although nothing is measured:
+    # exactly why it must not be read as coverage
+    assert 0.0 < d["adaptive_level"] < 1.0
+    assert "effective_coverage" not in d
+
+
+def test_pre_v2_22_3_calibration_state_loads(tmp_path: Path) -> None:
+    """State written before v2.22.3: fan instances without `hits` (or with
+    the 30-outcome default), and a monitor whose streak counted the
+    adaptive level. Both load; the outcome window becomes 720 with the
+    recent outcomes kept; the old streak and flag restart."""
+    p = _make_pipeline(tmp_path)
+    _feed_days(p, 10, lambda d: 5.0)
+    p.save_state()
+    storage = tmp_path / "pipeline_state"
+    fan = json.loads((storage / "hourly_fan_chart.json").read_text("utf-8"))
+    old_hits = {}
+    for k, inst in fan["instances"].items():
+        old_hits[float(k)] = inst["hits"][-30:]
+        if k.startswith("0.5"):          # pre-v2.22.3: no outcome fields
+            del inst["hits"], inst["realised_window"]
+        else:                            # v2.22.3 D(k) default of 30
+            inst["hits"] = inst["hits"][-30:]
+            inst["realised_window"] = 30
+    for key in ("realised_window", "realised_min_n"):
+        fan.pop(key)
+    (storage / "hourly_fan_chart.json").write_text(json.dumps(fan), "utf-8")
+    (storage / "refit_monitor.json").write_text(json.dumps({
+        "kind": "RefitMonitor", "target_coverage": 0.9, "drift_pp": 0.05,
+        "persistence_steps": 336, "_consecutive": 400,
+        "_refit_recommended": True,
+        "_trigger_history": [{"timestamp": "2026-01-01T00:00:00+00:00",
+                              "realised_coverage": 0.8,
+                              "deviation_pp": 0.1}],
+    }), "utf-8")
+
+    p2 = _make_pipeline(tmp_path)
+    assert not p2.calibrators_cold_started
+    i50, i90 = p2._fan.instances[0.5], p2._fan.instances[0.9]
+    assert i50.realised_window == i90.realised_window == 720
+    assert list(i50.hits) == []
+    assert list(i90.hits) == old_hits[0.9]
+    assert i90.n_updates == p._fan.instances[0.9].n_updates
+    assert not p2._refit.refit_recommended
+    assert p2._refit.consecutive_drift_hours == 0
+    assert len(p2._refit.trigger_history) == 1
+    # and it keeps working, recording outcomes in the larger window
+    _feed_days(p2, 2, lambda d: 5.0, start_day=10)
+    assert len(i90.hits) == 30 + 48
+    p2.save_state()
+    mon = json.loads((storage / "refit_monitor.json").read_text("utf-8"))
+    assert mon["signal"] == "realised_coverage"

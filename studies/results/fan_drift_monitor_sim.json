@@ -1,0 +1,346 @@
+{
+ "calm": {
+  "runs": 8,
+  "years_per_run": 2.0,
+  "overall_realised": 0.9109224965706447,
+  "adaptive_level": {
+   "sd": 0.047608350159818826,
+   "alarms": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "W168": {
+   "sd": 0.039320837510293805,
+   "share_hours_beyond_5pp": 0.23691843850022865,
+   "min_share": 0.7916666666666667,
+   "alarms": [
+    2,
+    0,
+    1,
+    1,
+    0,
+    1,
+    2,
+    1
+   ],
+   "alarms_with_hysteresis": [
+    2,
+    1,
+    1,
+    1,
+    1,
+    1,
+    4,
+    1
+   ],
+   "flagged_hours": [
+    304,
+    0,
+    138,
+    32,
+    0,
+    29,
+    246,
+    64
+   ]
+  },
+  "W336": {
+   "sd": 0.02694561035417299,
+   "share_hours_beyond_5pp": 0.09084933699131231,
+   "min_share": 0.8396577380952381,
+   "alarms": [
+    1,
+    0,
+    1,
+    0,
+    0,
+    0,
+    2,
+    0
+   ],
+   "alarms_with_hysteresis": [
+    2,
+    1,
+    1,
+    1,
+    0,
+    0,
+    2,
+    0
+   ],
+   "flagged_hours": [
+    101,
+    0,
+    149,
+    0,
+    0,
+    0,
+    149,
+    0
+   ]
+  },
+  "W720": {
+   "sd": 0.0156909197088492,
+   "share_hours_beyond_5pp": 0.01524634202103338,
+   "min_share": 0.8725098466003316,
+   "alarms": [
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "alarms_with_hysteresis": [
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "flagged_hours": [
+    0,
+    0,
+    9,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "W1440": {
+   "sd": 0.009081777314645744,
+   "share_hours_beyond_5pp": 0.0014931984453589392,
+   "min_share": 0.8816575122862647,
+   "alarms": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "alarms_with_hysteresis": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "flagged_hours": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "shift": {
+  "runs": 3,
+  "years_per_run": 2.0,
+  "overall_realised": 0.9128181679622008,
+  "adaptive_level": {
+   "sd": 0.051093984909182266,
+   "alarms": [
+    0,
+    0,
+    0
+   ]
+  },
+  "W168": {
+   "sd": 0.04151202422406098,
+   "share_hours_beyond_5pp": 0.2542866941015089,
+   "min_share": 0.7857142857142857,
+   "alarms": [
+    1,
+    1,
+    3
+   ],
+   "alarms_with_hysteresis": [
+    2,
+    1,
+    3
+   ],
+   "flagged_hours": [
+    243,
+    382,
+    538
+   ]
+  },
+  "W336": {
+   "sd": 0.029628940353289283,
+   "share_hours_beyond_5pp": 0.10751028806584362,
+   "min_share": 0.8333333333333334,
+   "alarms": [
+    2,
+    1,
+    3
+   ],
+   "alarms_with_hysteresis": [
+    2,
+    1,
+    3
+   ],
+   "flagged_hours": [
+    364,
+    302,
+    601
+   ]
+  },
+  "W720": {
+   "sd": 0.020838980538273863,
+   "share_hours_beyond_5pp": 0.05635573845450389,
+   "min_share": 0.8657157157157158,
+   "alarms": [
+    1,
+    1,
+    1
+   ],
+   "alarms_with_hysteresis": [
+    1,
+    1,
+    1
+   ],
+   "flagged_hours": [
+    269,
+    464,
+    668
+   ]
+  },
+  "W1440": {
+   "sd": 0.013547699021068916,
+   "share_hours_beyond_5pp": 0.02324340801707057,
+   "min_share": 0.8706810943460068,
+   "alarms": [
+    0,
+    0,
+    1
+   ],
+   "alarms_with_hysteresis": [
+    0,
+    1,
+    1
+   ],
+   "flagged_hours": [
+    0,
+    0,
+    345
+   ]
+  }
+ },
+ "creep": {
+  "runs": 3,
+  "years_per_run": 2.0,
+  "overall_realised": 0.9111796982167353,
+  "adaptive_level": {
+   "sd": 0.044731821402613246,
+   "alarms": [
+    0,
+    0,
+    0
+   ]
+  },
+  "W168": {
+   "sd": 0.040216752041894455,
+   "share_hours_beyond_5pp": 0.24969516841944825,
+   "min_share": 0.7896825396825397,
+   "alarms": [
+    2,
+    2,
+    1
+   ],
+   "alarms_with_hysteresis": [
+    2,
+    2,
+    2
+   ],
+   "flagged_hours": [
+    37,
+    45,
+    260
+   ]
+  },
+  "W336": {
+   "sd": 0.02777452731719668,
+   "share_hours_beyond_5pp": 0.09849870446578264,
+   "min_share": 0.8363095238095238,
+   "alarms": [
+    0,
+    0,
+    2
+   ],
+   "alarms_with_hysteresis": [
+    0,
+    1,
+    2
+   ],
+   "flagged_hours": [
+    0,
+    0,
+    354
+   ]
+  },
+  "W720": {
+   "sd": 0.01688483536087934,
+   "share_hours_beyond_5pp": 0.019737844840725497,
+   "min_share": 0.8724080832657476,
+   "alarms": [
+    0,
+    0,
+    0
+   ],
+   "alarms_with_hysteresis": [
+    0,
+    0,
+    0
+   ],
+   "flagged_hours": [
+    0,
+    0,
+    0
+   ]
+  },
+  "W1440": {
+   "sd": 0.008906819236952503,
+   "share_hours_beyond_5pp": 0.0,
+   "min_share": 0.8809728980805623,
+   "alarms": [
+    0,
+    0,
+    0
+   ],
+   "alarms_with_hysteresis": [
+    0,
+    0,
+    0
+   ],
+   "flagged_hours": [
+    0,
+    0,
+    0
+   ]
+  }
+ }
+}

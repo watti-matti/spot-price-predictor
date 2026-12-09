@@ -23,6 +23,20 @@ The DtACI diagnostics card showed a **Realized** coverage beside the 90 % target
   - Its per-k bars run 0–100 % and show realised coverage.
   - Every figure shows "–" instead of a template error when an attribute is missing.
 
+## The hourly drift monitor
+
+The same mix-up fed the hourly fan chart's refit monitor (`refit_recommended`, `consecutive_drift_hours`). It watched the 0.9 band's adaptive level rather than how often the band held the price.
+- **What it watches now:** the measured share of the last 720 warm hours inside the 0.9 band. Nothing is counted until 168 hours exist.
+- **It counts hours.** It used to step once per reconciled batch, and a batch is a whole day-ahead day, so its "14 days" were 336 days.
+- **The rule is unchanged** (more than 5 pp from target for 336 consecutive hours). A simulation kept it: 1 false alarm in 16 run-years, while the old signal never fired even when the bands were clearly too wide. See `studies/results/fan_drift_monitor_sim.md`.
+- **Fan diagnostics:**
+  - New: `realised_coverage` and `realised_n` per band.
+  - The adaptive level is now `adaptive_level`; it was `effective_coverage`.
+  - These diagnostics are internal: no sensor or card reads them.
+- **Saved state:**
+  - Fan state saved earlier loads, and keeps its recent outcomes in the 720-hour window.
+  - A monitor streak or flag saved earlier was built from the adaptive level, so it restarts; its trigger history is kept.
+
 ## Upgrade notes
 
 - **No model change and no calibration reset.** The saved DtACI state gains a `hits` list. State saved by earlier versions loads unchanged and starts the list empty.
@@ -31,6 +45,8 @@ The DtACI diagnostics card showed a **Realized** coverage beside the 90 % target
 - **`dtaci_fi_mean_coverage` changed meaning** (and can now be `null`). Any template of your own that reads it now receives measured coverage. Use `dtaci_fi_mean_adaptive_level` for the old value.
 
 ## Tests
+
+- `tests/test_pipeline.py` (drift monitor): a well-calibrated stream does not fire; a band left too wide after volatility falls fires while its adaptive level reads exactly 90 %; unmeasured hours are skipped; drift is counted per hour; pre-v2.22.3 fan and monitor state loads.
 
 - `tests/test_dtaci_realised_coverage.py`:
   - **What is recorded:** outcomes only after warm-up, nothing reported before 7, the figure equals the share inside the band held before each update, and the 30-day window rolls.
