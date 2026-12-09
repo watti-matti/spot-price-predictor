@@ -167,6 +167,7 @@ class DtACI:
         window: int = 720,
         min_warmup: int = 24,
         bias_corrector: Any = None,
+        realised_window: int = 30,
     ) -> None:
         if not (0.0 < target_coverage < 1.0):
             raise ValueError(
@@ -205,6 +206,12 @@ class DtACI:
         self.score_window: deque[float] = deque(maxlen=self.window)
         # Cumulative count of updates (used for warmup gating).
         self.n_updates: int = 0
+        # Realised coverage (v2.22.3): 1 if the observation fell inside the
+        # band this instance held just before the update, 0 if not. Only
+        # recorded once warm, i.e. once bands are actually published; the
+        # last `realised_window` outcomes are kept.
+        self.realised_window = int(realised_window)
+        self.hits: deque[float] = deque(maxlen=self.realised_window)
 
     # ── Internal helpers ─────────────────────────────────────────────
 
@@ -276,6 +283,11 @@ class DtACI:
         # so the score we just observed does not leak into the threshold that
         # was effectively used at prediction time.
         scores_now = list(self.score_window)
+        # Realised coverage: did the band held before this update (the
+        # combined quantile around the debiased point) contain the actual?
+        if self.n_updates >= self.min_warmup and scores_now:
+            q_band = _empirical_quantile(scores_now, 1.0 - self._combined_alpha())
+            self.hits.append(1.0 if score <= q_band else 0.0)
         for k, gamma in enumerate(self.gammas):
             alpha_k = self.alphas[k]
             q_k = _empirical_quantile(scores_now, 1.0 - alpha_k)
@@ -316,6 +328,16 @@ class DtACI:
     def effective_coverage(self) -> float:
         """Current target coverage = 1 - effective_alpha."""
         return 1.0 - self._combined_alpha()
+
+    def realised_coverage(self, min_n: int = 7) -> float | None:
+        """Share of recent warm observations that fell inside the band.
+
+        None until at least `min_n` outcomes are recorded: a coverage
+        figure from fewer days would be noise, and before warm-up there is
+        no published band to cover anything."""
+        if len(self.hits) < min_n:
+            return None
+        return sum(self.hits) / len(self.hits)
 
     @property
     def current_half_width(self) -> float:
@@ -363,6 +385,8 @@ class DtACI:
             "cumulative_losses": list(self.cumulative_losses),
             "score_window": list(self.score_window),
             "n_updates": self.n_updates,
+            "realised_window": self.realised_window,
+            "hits": list(self.hits),
         }
         if self.bias_corrector is not None and hasattr(
                 self.bias_corrector, "to_dict"):
@@ -401,6 +425,7 @@ class DtACI:
             window=d.get("window", 720),
             min_warmup=d.get("min_warmup", 24),
             bias_corrector=bc,
+            realised_window=d.get("realised_window", 30),
         )
         # Restore mutable state. Length checks guard against schema drift.
         K = len(inst.gammas)
@@ -418,4 +443,7 @@ class DtACI:
         for s in d.get("score_window", []):
             inst.score_window.append(float(s))
         inst.n_updates = int(d.get("n_updates", 0))
+        # Absent before v2.22.3: realised coverage starts from empty.
+        for h in d.get("hits", []):
+            inst.hits.append(float(h))
         return inst
