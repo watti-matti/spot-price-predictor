@@ -96,11 +96,10 @@ views:
             yaxis:
               - id: price
                 min: ~0
-                decimals: 1
+                decimals: 0
                 apex_config:
                   forceNiceScale: true
             series:
-              # Header figures (not drawn)
               - entity: sensor.spot_price_predictor_spot_electricity_price
                 name: Now
                 transform: return x * 100
@@ -130,19 +129,12 @@ views:
                 show:
                   in_chart: false
                   in_header: true
-              # Drawn series. One rule: FILLED = published, LINE = forecast.
-              # Layers, bottom to top: a light forecast area over the whole
-              # 7 days (so the chart never just stops where published prices
-              # end), the published buy price coloured by level, the published
-              # sell price, then the forecast lines on top, so where both
-              # exist the line shows how far off the forecast was. Published
-              # and forecast are never joined into one series.
               - entity: sensor.spot_price_predictor_price_forecast
                 name: Buy price, forecast (area)
                 yaxis_id: price
-                type: area
+                type: line
                 curve: stepline
-                color: '#2563eb'
+                color: 'red'
                 opacity: 0.22
                 stroke_width: 0
                 unit: c/kWh
@@ -152,18 +144,20 @@ views:
                   in_header: false
                   in_legend: false
                 extend_to: false
-                data_generator: |
+                data_generator: >
                   const pts = (entity.attributes.forecast || [])
                     .filter(f => f.consumer_eur_kwh != null)
                     .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
-                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length - 1][1]]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
                   return pts;
               - entity: sensor.spot_price_predictor_spot_electricity_price
                 name: Buy price, published
                 yaxis_id: price
                 type: area
                 curve: stepline
-                color: '#16a34a'
+                color: 'darkred'
                 opacity: 0.7
                 stroke_width: 2
                 unit: c/kWh
@@ -183,27 +177,34 @@ views:
                   - value: 30
                     color: '#dc2626'
                 extend_to: false
-                data_generator: |
+                data_generator: >
                   // 15-min published prices averaged to the hour; the last
+
                   // hour is closed with an end point so its step is drawn.
+
                   const tl = entity.attributes.timeline || [];
+
                   const byHour = {};
+
                   for (const t of tl) {
                     const v = Number(t.price_eur_kwh);
                     if (!t.timestamp || Number.isNaN(v)) continue;
                     const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
                     (byHour[h] = byHour[h] || []).push(v);
                   }
+
                   const pts = Object.keys(byHour).map(Number).sort((a, b) => a - b)
                     .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
-                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length - 1][1]]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
                   return pts;
               - entity: sensor.spot_price_predictor_spot_electricity_selling_price
                 name: Sell price, published
                 yaxis_id: price
                 type: area
                 curve: stepline
-                color: '#9333ea'
+                color: 'darkgreen'
                 opacity: 0.45
                 stroke_width: 2
                 unit: c/kWh
@@ -212,27 +213,34 @@ views:
                   legend_value: false
                   in_header: false
                 extend_to: false
-                data_generator: |
+                data_generator: >
                   // 15-min published prices averaged to the hour; the last
+
                   // hour is closed with an end point so its step is drawn.
+
                   const tl = entity.attributes.timeline || [];
+
                   const byHour = {};
+
                   for (const t of tl) {
                     const v = Number(t.price_eur_kwh);
                     if (!t.timestamp || Number.isNaN(v)) continue;
                     const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
                     (byHour[h] = byHour[h] || []).push(v);
                   }
+
                   const pts = Object.keys(byHour).map(Number).sort((a, b) => a - b)
                     .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
-                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length - 1][1]]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
                   return pts;
               - entity: sensor.spot_price_predictor_price_forecast
                 name: Buy price, forecast
                 yaxis_id: price
                 type: line
-                curve: stepline
-                color: '#2563eb'
+                curve: smooth
+                color: 'red'
                 stroke_width: 3
                 unit: c/kWh
                 float_precision: 2
@@ -240,18 +248,20 @@ views:
                   legend_value: false
                   in_header: false
                 extend_to: false
-                data_generator: |
+                data_generator: >
                   const pts = (entity.attributes.forecast || [])
                     .filter(f => f.consumer_eur_kwh != null)
                     .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
-                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length - 1][1]]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
                   return pts;
               - entity: sensor.spot_price_predictor_price_forecast
                 name: Sell price, forecast
                 yaxis_id: price
                 type: line
-                curve: stepline
-                color: '#9333ea'
+                curve: smooth
+                color: 'lightgreen'
                 stroke_width: 3
                 unit: c/kWh
                 float_precision: 2
@@ -259,11 +269,13 @@ views:
                   legend_value: false
                   in_header: false
                 extend_to: false
-                data_generator: |
+                data_generator: >
                   const pts = (entity.attributes.forecast || [])
                     .filter(f => f.sell_eur_kwh != null)
                     .map(f => [new Date(f.timestamp).getTime(), f.sell_eur_kwh * 100]);
-                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length - 1][1]]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
                   return pts;
 
           - type: custom:apexcharts-card
@@ -371,6 +383,8 @@ views:
   # day, at midday; lines stop at the last day SPP has a full 24 hours for.
   # Two charts with the same five lines and colours: the price you pay
   # without PV, and with PV (own production valued at the selling price).
+  # Both share one y-axis scale (an invisible series spans both charts'
+  # values), so the same height means the same price in both.
   # Delete the second chart if you have no PV: its lines are empty.
   - title: Cost by duration
     path: cost-by-duration
@@ -397,7 +411,7 @@ views:
                 position: top
                 horizontalAlign: left
               markers:
-                size: 6
+                size: [6, 6, 6, 6, 6, 0]
                 strokeWidth: 0
               xaxis:
                 tickAmount: 7
@@ -409,6 +423,7 @@ views:
                     }
               tooltip:
                 shared: true
+                enabledOnSeries: [0, 1, 2, 3, 4]
                 x:
                   format: dddd dd.MM
             yaxis:
@@ -503,6 +518,31 @@ views:
                   return (entity.attributes.daily_forecast || [])
                     .filter(d => (d[FIELD] || []).length >= K)
                     .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+              # Invisible: two points spanning the lowest and highest value of
+              # BOTH cost charts (with and without PV). It is the same in both
+              # charts, so both get the same y-axis scale.
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Common scale
+                yaxis_id: dk
+                type: line
+                color: transparent
+                stroke_width: 0
+                show:
+                  legend_value: false
+                  in_legend: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh'];
+                  const days = entity.attributes.daily_forecast || [];
+                  const vals = [];
+                  for (const d of days) for (const f of FIELDS)
+                    for (const v of (d[f] || [])) if (Number.isFinite(v)) vals.push(v * 100);
+                  if (!days.length || !vals.length) return [];
+                  const t0 = new Date(days[0].date + 'T12:00:00').getTime();
+                  const t1 = new Date(days[days.length - 1].date + 'T12:00:00').getTime();
+                  return [[t0, Math.min(...vals)], [t1, Math.max(...vals)]];
 
           - type: custom:apexcharts-card
             header:
@@ -522,7 +562,7 @@ views:
                 position: top
                 horizontalAlign: left
               markers:
-                size: 6
+                size: [6, 6, 6, 6, 6, 0]
                 strokeWidth: 0
               xaxis:
                 tickAmount: 7
@@ -534,6 +574,7 @@ views:
                     }
               tooltip:
                 shared: true
+                enabledOnSeries: [0, 1, 2, 3, 4]
                 x:
                   format: dddd dd.MM
             yaxis:
@@ -628,3 +669,28 @@ views:
                   return (entity.attributes.daily_forecast || [])
                     .filter(d => (d[FIELD] || []).length >= K)
                     .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+              # Invisible: two points spanning the lowest and highest value of
+              # BOTH cost charts (with and without PV). It is the same in both
+              # charts, so both get the same y-axis scale.
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Common scale
+                yaxis_id: dk
+                type: line
+                color: transparent
+                stroke_width: 0
+                show:
+                  legend_value: false
+                  in_legend: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh'];
+                  const days = entity.attributes.daily_forecast || [];
+                  const vals = [];
+                  for (const d of days) for (const f of FIELDS)
+                    for (const v of (d[f] || [])) if (Number.isFinite(v)) vals.push(v * 100);
+                  if (!days.length || !vals.length) return [];
+                  const t0 = new Date(days[0].date + 'T12:00:00').getTime();
+                  const t1 = new Date(days[days.length - 1].date + 'T12:00:00').getTime();
+                  return [[t0, Math.min(...vals)], [t1, Math.max(...vals)]];
