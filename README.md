@@ -2,7 +2,7 @@
 
 [![HACS Integration](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.22.2-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.22.3-blue.svg)](https://github.com/watti-matti/spot-price-predictor/releases/latest)
 
 **Forecast Finnish electricity prices for the next 170 hours**, in both spot (EUR/MWh) and consumer (EUR/kWh) terms, with calibrated probabilistic bands and 7-day duration curves for cost-aware load scheduling.
 
@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.22.3** — **DtACI shows the coverage it actually achieved.** The diagnostics card's "Realized" coverage was really the level the calibrator was aiming for (1 − its current miscoverage rate), so during warm-up it read exactly 90 %. Coverage is now measured: the share of the last (up to) 30 days, once bands are live, on which the actual price statistic fell inside the band. It shows "–" until 7 such days exist. The old figure stays available as the *adaptive level*, labelled as a working parameter. The per-k bars no longer clip values below 70 %. No model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.3.md](docs/RELEASE_NOTES_v2.22.3.md).
 - **v2.22.2** — **the SE1 term gets the whole day's weather.** It was given the weather only from the current hour onward, so it switched itself off from noon to midnight (Helsinki time) and, in the morning, compared against the rest of the day's average instead of the whole day's, as it was trained. It now runs at every hour on the input it was trained on. The SE1 live score restarts from zero, so the four weeks before switching to `on` count from this upgrade. The forecast itself is unchanged. See [docs/RELEASE_NOTES_v2.22.2.md](docs/RELEASE_NOTES_v2.22.2.md).
 - **v2.22.1** — **the Fingrid API key is labelled recommended.** The setup and settings screens called it optional, which undersold it: without a key the nuclear term never activates and Fingrid's day-ahead consumption, wind and solar forecasts are not fetched. The key stays optional. No model change. See [docs/RELEASE_NOTES_v2.22.1.md](docs/RELEASE_NOTES_v2.22.1.md).
 - **v2.22.0** — **the Finnish forecast tied to an SE1 price forecast, in shadow mode.**
@@ -255,7 +256,10 @@ A sample-week illustration of forecast vs realised is in [studies/results/figure
 | `today_peak_1h_eur_kwh` / `today_peak_4h_eur_kwh` / `today_peak_8h_eur_kwh` / `today_peak_12h_eur_kwh` | float | EUR/kWh | Convenience scalars — `dk_peak_eur_kwh[0/3/7/11]` for day 0. |
 | `today_cheap_pv_*h_eur_kwh` / `today_peak_pv_*h_eur_kwh` | float | EUR/kWh | PV-aware versions of the above. Present only when PV is enabled. |
 | `today_cheap_4h_lower_eur_kwh` / `today_cheap_4h_upper_eur_kwh` / `today_peak_1h_lower_eur_kwh` / `today_peak_1h_upper_eur_kwh` | float | EUR/kWh | DtACI calibrated band endpoints. Present only when DtACI is enabled and warmed up. |
-| `dtaci_diagnostics`, `dtaci_warmup_status`, `dtaci_target_coverage`, `dtaci_fi_mean_coverage`, `dtaci_fi_mean_width_eur_kwh`, `dtaci_fi_warm_instances`, `dtaci_fi_total_instances`, `dtaci_min_n_updates` | — | DtACI calibrator diagnostics. Present only when DtACI is enabled. |
+| `dtaci_diagnostics`, `dtaci_warmup_status`, `dtaci_target_coverage`, `dtaci_fi_mean_width_eur_kwh`, `dtaci_fi_warm_instances`, `dtaci_fi_total_instances`, `dtaci_min_n_updates` | — | DtACI calibrator diagnostics. Present only when DtACI is enabled. |
+| `dtaci_fi_mean_coverage` | float or null | share | **Realised** coverage (v2.22.3): the share of recent days (up to 30, counted only once bands are live) on which the actual D(k) fell inside the band, averaged over the statistics with at least 7 such days. `null` before that. |
+| `dtaci_fi_coverage_instances`, `dtaci_fi_coverage_days` | int | — | How many of the 48 statistics have a realised coverage, and the fewest days any statistic has recorded. |
+| `dtaci_fi_mean_adaptive_level` | float | share | 1 − the calibrator's current miscoverage rate: the level it is aiming for. A working parameter, **not** a measured coverage (this is what `dtaci_fi_mean_coverage` reported before v2.22.3). |
 | `pv_capacity_kwp`, `pv_source` | — | Mirrored from the price-forecast sensor for dashboard convenience when PV is enabled. |
 
 #### `daily_forecast[i]` — keys

@@ -201,10 +201,12 @@ def test_full_year_reconciliation_warms_bundle_and_produces_bands():
             assert r["half_width"] > 0, (
                 f"{direction}[{k}] half_width is zero after warmup"
             )
-            assert 0.7 <= r["coverage"] <= 1.0, (
-                f"{direction}[{k}] coverage proxy {r['coverage']} "
+            assert 0.7 <= r["adaptive_level"] <= 1.0, (
+                f"{direction}[{k}] adaptive level {r['adaptive_level']} "
                 "outside plausible range"
             )
+            # realised coverage is a measured share once 7 warm days exist
+            assert r["coverage"] is None or 0.0 <= r["coverage"] <= 1.0
 
 
 # ── Model-change invalidation of the D(k) bundles ────────────────

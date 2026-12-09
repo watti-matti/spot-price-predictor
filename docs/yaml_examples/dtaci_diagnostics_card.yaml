@@ -32,7 +32,15 @@
 #
 #   dtaci_diagnostics          full per-zone dict, indexed [zones][<zone>]
 #   dtaci_target_coverage      0.9
-#   dtaci_fi_mean_coverage     mean over 48 instances on the FI bundle
+#   dtaci_fi_mean_coverage     REALISED coverage: share of the last (up to)
+#                              30 warm days whose actual fell inside the
+#                              band, averaged over the statistics that have
+#                              at least 7 such days; null before that
+#   dtaci_fi_coverage_instances  how many of the 48 have a realised figure
+#   dtaci_fi_coverage_days     fewest warm days recorded by any statistic
+#   dtaci_fi_mean_adaptive_level  1 - alpha: the level the calibrator is
+#                              currently aiming for. A working parameter,
+#                              NOT a measured coverage (v2.22.3)
 #   dtaci_fi_mean_width_eur_kwh
 #   dtaci_fi_warm_instances    n_updates >= min_warmup
 #   dtaci_fi_total_instances   48   (24 cheap + 24 peak — schema since v2.5.1)
@@ -42,7 +50,8 @@
 # Per-zone breakdown lives at
 #   dtaci_diagnostics.zones.<zone>.per_k.<direction>.<k>.<param>
 # where direction ∈ {cheap, peak}, k ∈ 1..24, param ∈
-#   coverage, alpha_agg, bias_ema, dominant_gamma,
+#   coverage (realised, null until 7 warm days), coverage_days,
+#   adaptive_level, alpha_agg, bias_ema, dominant_gamma,
 #   weight_entropy_bits, half_width, n_updates, bias_warm
 # ============================================================
 
@@ -64,25 +73,35 @@ views:
             content: |
               ## DtACI Online Calibration  ·  FI bundle
               Adaptive conformal inference applied per D(i) order statistic. Updated daily.
+              {% set e = "sensor.spot_price_predictor_duration_forecast" %}
+              {% set tgt = state_attr(e, "dtaci_target_coverage") %}
+              {% set cov = state_attr(e, "dtaci_fi_mean_coverage") %}
+              {% set ncov = state_attr(e, "dtaci_fi_coverage_instances") %}
+              {% set lvl = state_attr(e, "dtaci_fi_mean_adaptive_level") %}
+              {% set wid = state_attr(e, "dtaci_fi_mean_width_eur_kwh") %}
 
               <table style="width:100%; border-collapse:collapse; margin-top:8px;">
               <colgroup><col style="width:20%"><col style="width:30%"><col style="width:20%"><col style="width:30%"></colgroup>
               <tbody>
-              <tr><td style="padding:6px;"><b>Target</b></td><td style="padding:6px; text-align:right;"><b>{{ (state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_target_coverage") * 100) | round(0) }} %</b></td><td style="padding:6px;"><b>Realized</b></td><td style="padding:6px; text-align:right;"><b>{{ (state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_fi_mean_coverage") * 100) | round(1) }} %</b></td></tr>
-              <tr><td style="padding:6px;"><b>Mean width</b></td><td style="padding:6px; text-align:right;"><b>{{ (state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_fi_mean_width_eur_kwh") * 100) | round(2) }} c/kWh</b></td><td style="padding:6px;"><b>Warm</b></td><td style="padding:6px; text-align:right;"><b>{{ state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_fi_warm_instances") }} / {{ state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_fi_total_instances") }}</b></td></tr>
+              <tr><td style="padding:6px;"><b>Target</b></td><td style="padding:6px; text-align:right;"><b>{{ ((tgt * 100) | round(0) | int) ~ " %" if tgt is not none else "–" }}</b></td><td style="padding:6px;"><b>Realised</b></td><td style="padding:6px; text-align:right;"><b>{{ ((cov * 100) | round(1)) ~ " %" if cov is not none else "– (not measured yet)" }}</b></td></tr>
+              <tr><td style="padding:6px;"><b>Mean width</b></td><td style="padding:6px; text-align:right;"><b>{{ ((wid * 100) | round(2)) ~ " c/kWh" if wid is not none else "–" }}</b></td><td style="padding:6px;"><b>Warm</b></td><td style="padding:6px; text-align:right;"><b>{{ state_attr(e, "dtaci_fi_warm_instances") }} / {{ state_attr(e, "dtaci_fi_total_instances") }}</b></td></tr>
+              <tr><td style="padding:6px;"><small>Adaptive level</small></td><td style="padding:6px; text-align:right;"><small>{{ ((lvl * 100) | round(1)) ~ " %" if lvl is not none else "–" }}</small></td><td style="padding:6px;"><small>Measured on</small></td><td style="padding:6px; text-align:right;"><small>{{ ncov if ncov is not none else 0 }} / {{ state_attr(e, "dtaci_fi_total_instances") }} statistics</small></td></tr>
               </tbody>
               </table>
 
+              <small><b>Realised</b> is the share of recent days (up to 30) on which the actual price statistic fell inside the published band, counted only once bands are live and shown only after 7 such days. <b>Adaptive level</b> is the level the calibrator is currently aiming for — a working parameter, not a measurement.</small>
+
           # ── Per-k coverage bars (cheap end) ──────────────────────────
-          # Coverage is the fraction of recent days where the realised
-          # D(k) statistic fell inside the published interval. Target = 0.90.
-          # Bars stack vertically over k=1..24; y-axis scaled 70%..100%.
+          # Realised coverage: the share of the last (up to) 30 warm days
+          # on which the actual D(k) fell inside the band. Target = 0.90.
+          # No bar until a statistic has 7 warm days (the value is null).
+          # The y-axis runs 0..100 % so a low coverage stays visible.
           # Multiplied by 100 in the data generator so the y-axis reads
           # as a percentage directly (avoids axis-format formatter issues).
           - type: custom:apexcharts-card
             header:
               show: true
-              title: "Per-k coverage — D_cheap (target 90 %)"
+              title: "Per-k realised coverage — D_cheap (target 90 %)"
             graph_span: 24h
             span:
               start: day
@@ -110,7 +129,7 @@ views:
                       return 'k' + (new Date(ms).getHours() + 1);
                     }
               yaxis:
-                min: 70
+                min: 0
                 max: 100
                 decimalsInFloat: 1
                 title:
@@ -158,7 +177,7 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
-              title: "Per-k coverage — D_peak (target 90 %)"
+              title: "Per-k realised coverage — D_peak (target 90 %)"
             graph_span: 24h
             span:
               start: day
@@ -186,7 +205,7 @@ views:
                       return 'k' + (new Date(ms).getHours() + 1);
                     }
               yaxis:
-                min: 70
+                min: 0
                 max: 100
                 decimalsInFloat: 1
                 title:
@@ -302,7 +321,8 @@ views:
               <tbody>
               <tr><td style="padding:5px 8px;">n_updates</td><td style="padding:5px 8px; text-align:right;"><b>{{ s.n_updates }}</b></td></tr>
               <tr><td style="padding:5px 8px;">bias_warm</td><td style="padding:5px 8px; text-align:right;">{{ "✅ warm" if s.bias_warm else "🟡 cold" }}</td></tr>
-              <tr><td style="padding:5px 8px;">coverage</td><td style="padding:5px 8px; text-align:right;"><b>{{ (s.coverage * 100) | round(1) }} %</b></td></tr>
+              <tr><td style="padding:5px 8px;">realised coverage</td><td style="padding:5px 8px; text-align:right;"><b>{{ ((s.coverage * 100) | round(1)) ~ " %" if s.coverage is not none else "– (needs 7 warm days)" }}</b> <small>({{ s.coverage_days if s.coverage_days is defined else 0 }} d)</small></td></tr>
+              <tr><td style="padding:5px 8px;">adaptive level</td><td style="padding:5px 8px; text-align:right;">{{ ((s.adaptive_level * 100) | round(1)) ~ " %" if s.adaptive_level is defined and s.adaptive_level is not none else "–" }}</td></tr>
               <tr><td style="padding:5px 8px;">alpha_agg</td><td style="padding:5px 8px; text-align:right;">{{ s.alpha_agg | round(3) }} <small>(target 0.10)</small></td></tr>
               <tr><td style="padding:5px 8px;">bias_ema</td><td style="padding:5px 8px; text-align:right;"><b>{{ (s.bias_ema * 100) | round(2) }} c/kWh</b></td></tr>
               <tr><td style="padding:5px 8px;">dominant γ</td><td style="padding:5px 8px; text-align:right;"><code>{{ s.dominant_gamma }}</code></td></tr>
@@ -339,9 +359,12 @@ views:
 
               The price-band calibration (FI) learns from each day's realised
               prices, targeting **90 %** coverage — the true daily cost should
-              land inside the band ~9 days out of 10. It currently sits at
-              **{{ (cov * 100) | round(1) if cov is not none else '–' }} %**
-              ({{ warm }}/{{ total }} statistics warmed up). Until warm-up
+              land inside the band ~9 days out of 10.
+              {% if cov is not none %}Measured so far it lands inside
+              **{{ (cov * 100) | round(1) }} %** of the time
+              ({{ warm }}/{{ total }} statistics warmed up).{% else %}Coverage is
+              **not measured yet**: it needs 7 days with live bands
+              ({{ warm }}/{{ total }} statistics warmed up).{% endif %} Until warm-up
               finishes (~5–7 days) the bands stay at the point forecast — that
               is intentional, not an error. The charts above are an advanced
               diagnostic; you don't need them for day-to-day use.

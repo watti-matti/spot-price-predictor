@@ -549,7 +549,13 @@ class DurationForecastSensor(CoordinatorEntity, SensorEntity):
             # Top-level scalars for header/state badges
             fi = (diag.get("zones") or {}).get("fi") or {}
             attrs["dtaci_target_coverage"] = diag.get("target_coverage")
+            # v2.22.3: realised coverage (None until 7 warm days); the
+            # adaptive level is the calibrator's working target, not a
+            # measurement, and is reported separately.
             attrs["dtaci_fi_mean_coverage"] = fi.get("mean_coverage")
+            attrs["dtaci_fi_coverage_instances"] = fi.get("n_coverage_instances")
+            attrs["dtaci_fi_coverage_days"] = fi.get("min_coverage_days")
+            attrs["dtaci_fi_mean_adaptive_level"] = fi.get("mean_adaptive_level")
             attrs["dtaci_fi_mean_width_eur_kwh"] = fi.get("mean_width")
             attrs["dtaci_fi_warm_instances"] = fi.get("n_warm_instances")
             attrs["dtaci_fi_total_instances"] = fi.get("n_total_instances")

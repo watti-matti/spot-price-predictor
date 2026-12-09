@@ -234,8 +234,7 @@ class DkDtACIBundle:
         """
         per_k_cheap = {}
         per_k_peak = {}
-        cov_30d = []
-        widths = []
+        realised, levels, widths, days = [], [], [], []
         n_warm_instances = 0
         for direction, target_dict in (
             ("cheap", per_k_cheap), ("peak", per_k_peak),
@@ -243,19 +242,26 @@ class DkDtACIBundle:
             for k in CHEAP_PEAK_K_RANGE:
                 inst = self.instances[_instance_key(direction, k)]
                 bc = inst.bias_corrector
-                # 30-day rolling coverage approximation: 1 - alpha_eff.
-                # The exact realised coverage requires keeping a separate
-                # rolling buffer; the alpha_eff-based estimate is a
-                # well-calibrated proxy and matches what alpha_t adapts
-                # to under DtACI's convergence theorem.
-                cov_proxy = 1.0 - inst.effective_alpha
-                cov_30d.append(cov_proxy)
+                # v2.22.3: `coverage` is the REALISED share of recent warm
+                # days whose actual D(k) fell inside the band (None until 7
+                # such days exist). Before v2.22.3 this key held
+                # 1 - alpha_eff, the level the calibrator is currently
+                # aiming for; that is kept, under its own name, as
+                # `adaptive_level`, and is not a measurement.
+                cov = inst.realised_coverage()
+                level = 1.0 - inst.effective_alpha
+                if cov is not None:
+                    realised.append(cov)
+                levels.append(level)
+                days.append(len(inst.hits))
                 widths.append(2.0 * inst.current_half_width)
                 if inst.n_updates >= inst.min_warmup:
                     n_warm_instances += 1
                 target_dict[k] = {
                     "n_updates": inst.n_updates,
-                    "coverage": round(cov_proxy, 4),
+                    "coverage": round(cov, 4) if cov is not None else None,
+                    "coverage_days": len(inst.hits),
+                    "adaptive_level": round(level, 4),
                     "alpha_agg": round(inst.effective_alpha, 4),
                     "bias_ema": (round(bc.bias_estimate, 4)
                                  if bc is not None else 0.0),
@@ -266,13 +272,18 @@ class DkDtACIBundle:
                         inst.weight_entropy_bits, 3),
                     "half_width": round(inst.current_half_width, 4),
                 }
-        # Aggregate headlines (mean over 24 instances)
-        n = len(cov_30d) or 1
+        n = len(levels) or 1
         return {
             "target_coverage": self.target_coverage,
             "n_warm_instances": n_warm_instances,
             "n_total_instances": len(self.instances),
-            "mean_coverage": round(sum(cov_30d) / n, 4),
+            # mean realised coverage over the instances that have one;
+            # None while no instance has 7 warm days yet
+            "mean_coverage": (round(sum(realised) / len(realised), 4)
+                              if realised else None),
+            "n_coverage_instances": len(realised),
+            "min_coverage_days": min(days) if days else 0,
+            "mean_adaptive_level": round(sum(levels) / n, 4),
             "mean_width": round(sum(widths) / n, 4),
             "per_k": {"cheap": per_k_cheap, "peak": per_k_peak},
         }

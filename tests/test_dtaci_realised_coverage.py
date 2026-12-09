@@ -1,0 +1,169 @@
+"""v2.22.3: DtACI reports REALISED coverage, not the adaptive level.
+
+Before v2.22.3 the diagnostics' `coverage` was 1 - alpha_eff, the level
+the calibrator was aiming for, and the Lovelace card labelled it
+"Realized". These tests pin the measured quantity and the card wording:
+  * outcomes are recorded only once bands are live (after warm-up),
+  * no figure before 7 recorded outcomes,
+  * the figure equals the share of actuals inside the band held before
+    each update,
+  * state saved before v2.22.3 (no `hits`) still loads,
+  * the card shows "–" instead of a number, and never calls the adaptive
+    level "Realized".
+"""
+from __future__ import annotations
+
+import importlib.util
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+_PKG = REPO / "custom_components" / "spot_price_predictor"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_load("custom_components.spot_price_predictor.bias_corrector", _PKG / "bias_corrector.py")
+dtaci = _load("custom_components.spot_price_predictor.dtaci", _PKG / "dtaci.py")
+dk = _load("custom_components.spot_price_predictor.dk_dtaci", _PKG / "dk_dtaci.py")
+
+
+def test_no_outcome_recorded_before_warm_up():
+    inst = dtaci.DtACI(min_warmup=5)
+    for _ in range(5):
+        inst.update(10.0, 11.0)
+    assert len(inst.hits) == 0
+    assert inst.realised_coverage() is None
+    inst.update(10.0, 11.0)
+    assert len(inst.hits) == 1
+
+
+def test_realised_coverage_is_the_share_inside_the_band_held_before_update():
+    rng = random.Random(3)
+    inst = dtaci.DtACI(min_warmup=5, realised_window=1000)
+    expected = []
+    for _ in range(200):
+        f = rng.gauss(0, 1)
+        a = f + rng.gauss(0, 1)
+        lo, _, hi = inst.predict_interval(f)
+        warm = inst.n_updates >= inst.min_warmup and len(inst.score_window) > 0
+        inst.update(f, a)
+        if warm:
+            expected.append(1.0 if lo <= a <= hi else 0.0)
+    assert len(inst.hits) == len(expected)
+    assert inst.realised_coverage() == pytest.approx(sum(expected) / len(expected))
+    # the adaptive loop keeps realised coverage near the 90 % target
+    assert 0.8 <= inst.realised_coverage() <= 0.97
+
+
+def test_needs_seven_outcomes_and_keeps_a_rolling_window():
+    inst = dtaci.DtACI(min_warmup=1, realised_window=30)
+    inst.update(0.0, 1.0)                      # warm-up
+    for i in range(6):
+        inst.update(0.0, 1.0)
+    assert len(inst.hits) == 6 and inst.realised_coverage() is None
+    inst.update(0.0, 1.0)
+    assert inst.realised_coverage() is not None
+    for _ in range(100):
+        inst.update(0.0, 1.0)
+    assert len(inst.hits) == 30
+
+
+def test_state_round_trip_and_pre_v2_22_3_state_loads():
+    inst = dtaci.DtACI(min_warmup=2)
+    for i in range(20):
+        inst.update(float(i), float(i) + 0.5)
+    d = inst.to_dict()
+    back = dtaci.DtACI.from_dict(d)
+    assert list(back.hits) == list(inst.hits)
+    old = {k: v for k, v in d.items() if k not in ("hits", "realised_window")}
+    legacy = dtaci.DtACI.from_dict(old)
+    assert len(legacy.hits) == 0 and legacy.n_updates == inst.n_updates
+
+
+def test_bundle_cold_start_reports_no_coverage_but_an_adaptive_level():
+    diag = dk.DkDtACIBundle().diagnostics()
+    assert diag["mean_coverage"] is None
+    assert diag["n_coverage_instances"] == 0
+    assert diag["mean_adaptive_level"] == pytest.approx(0.9)
+    r = diag["per_k"]["cheap"][1]
+    assert r["coverage"] is None and r["coverage_days"] == 0
+    assert r["adaptive_level"] == pytest.approx(0.9)
+
+
+# ---------------------------------------------------------------- the card
+CARD = REPO / "docs" / "yaml_examples" / "dtaci_diagnostics_card.yaml"
+
+
+def _markdowns():
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(CARD.read_text(encoding="utf-8"))
+    out = []
+
+    def walk(c):
+        if isinstance(c, dict):
+            if c.get("type") == "markdown":
+                out.append(c["content"])
+            for v in c.values():
+                walk(v)
+        elif isinstance(c, list):
+            for v in c:
+                walk(v)
+    walk(doc)
+    return out
+
+
+def _render(tpl: str, attrs: dict) -> str:
+    jinja2 = pytest.importorskip("jinja2")
+    env = jinja2.Environment(undefined=jinja2.ChainableUndefined)
+    env.globals["state_attr"] = lambda e, k: attrs.get(k)
+    return env.from_string(tpl).render()
+
+
+def _attrs(diag):
+    return {"dtaci_diagnostics": {"zones": {"fi": diag}},
+            "dtaci_target_coverage": 0.9,
+            "dtaci_fi_mean_coverage": diag["mean_coverage"],
+            "dtaci_fi_coverage_instances": diag["n_coverage_instances"],
+            "dtaci_fi_coverage_days": diag["min_coverage_days"],
+            "dtaci_fi_mean_adaptive_level": diag["mean_adaptive_level"],
+            "dtaci_fi_mean_width_eur_kwh": diag["mean_width"],
+            "dtaci_fi_warm_instances": diag["n_warm_instances"],
+            "dtaci_fi_total_instances": diag["n_total_instances"],
+            "dtaci_warmup_status": "cold start (0/48 warm)",
+            "dtaci_cold_started_at": "2026-12-08T21:14:47+00:00"}
+
+
+def test_card_renders_a_dash_not_a_number_during_cold_start():
+    text = "\n".join(_render(m, _attrs(dk.DkDtACIBundle().diagnostics())) for m in _markdowns())
+    assert "not measured yet" in text
+    assert "Realised</b></td><td style=\"padding:6px; text-align:right;\"><b>90" not in text
+
+
+def test_card_renders_measured_coverage_once_warm():
+    rng = random.Random(5)
+    b = dk.DkDtACIBundle()
+    for _ in range(40):
+        prices = sorted(rng.gauss(50, 15) for _ in range(24))
+        c = [sum(prices[:k + 1]) / (k + 1) for k in range(24)]
+        p = [sum(prices[::-1][:k + 1]) / (k + 1) for k in range(24)]
+        b.update([v + rng.gauss(0, 2) for v in c], [v + rng.gauss(0, 2) for v in p], c, p)
+    diag = b.diagnostics()
+    assert diag["mean_coverage"] is not None
+    text = "\n".join(_render(m, _attrs(diag)) for m in _markdowns())
+    assert f"{round(diag['mean_coverage'] * 100, 1)} %" in text
+
+
+def test_card_never_labels_the_adaptive_level_realized():
+    raw = CARD.read_text(encoding="utf-8")
+    assert "Realized" not in raw
+    assert 'dtaci_fi_mean_coverage") * 100' not in raw     # unguarded maths
