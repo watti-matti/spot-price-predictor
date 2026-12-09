@@ -28,8 +28,8 @@ generations differ:
 
 | checkout | ships |
 |---|---|
-| local main checkout | v2.22.2 — pulled 2026-12-08; pull again after each release, it does not follow `origin/main` by itself |
-| this worktree | v2.22.2: v2.21.0 neighbour wind + v2.22.0 SE1 term in shadow mode, fed the whole origin day's weather since v2.22.2 (all released) |
+| local main checkout | v2.22.4 — pulled 2026-12-09; pull again after each release, it does not follow `origin/main` by itself |
+| this worktree | v2.22.4: v2.21.0 neighbour wind + v2.22.0 SE1 term in shadow mode, fed the whole origin day's weather since v2.22.2; v2.22.3–v2.22.4 changed only calibration reporting (measured DtACI and fan coverage), not the model artifacts (all released) |
 
 Several study numbers differ *only* because of this. **Always state
 which generation a figure came from**, and pair every artifact with its
