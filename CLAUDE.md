@@ -68,6 +68,9 @@ proposing a refit.
 
 ## Privacy and secrets
 
+- **SPP is public** (since 2026-10-04), so every push, branch, PR and
+  release is published. The whole public history passed a privacy
+  audit on 2026-12-09 (see the handoff, section 7, item 1).
 - Repo-wide privacy guard: **no site identifiers** (hash-checked), no
   non-public e-mail addresses, no Windows `Users` paths, no embedded
   PDFs or image metadata. Private research data goes under the
