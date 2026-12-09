@@ -57,3 +57,19 @@ def test_noise_control_fails_and_no_source_passes(name):
     for form in ("linear", "smooth"):
         assert not r["candidates"]["control_noise"][form]["passes_c1_c6"]
     assert r["new_information"] == []
+
+
+def test_no_source_helps_as_a_neighbour_model_input():
+    """Step 5b: sources as inputs to the SE1 / SE3 / EE models, and through
+    the FI-SE1 term to Finland. Noise never passes; no source passes."""
+    path = RES / "exp_neighbour_sources.json"
+    if not path.exists():
+        pytest.skip("exp_neighbour_sources.json absent (run studies/exp_neighbour_sources.py)")
+    r = json.loads(path.read_text())
+    for fam in ("zone_tests", "fi_tests"):
+        for name, t in r[fam].items():
+            if name.endswith(":noise"):
+                assert not t["passes_c1_c6"]
+        assert r[f"{fam}_survivors_c1_c6"] == []
+    # the term with the shipped SE1 model still beats the recipe alone
+    assert r["fi"]["base_mae_term_on"] < r["fi"]["recipe_mae_term_off"]
