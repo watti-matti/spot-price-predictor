@@ -64,15 +64,15 @@ views:
       - type: vertical-stack
         cards:
 
-          # ── Header / KPI tiles ───────────────────────────────────────
-          # HTML tables embedded in the markdown card give explicit
-          # column-width control via <colgroup> and survive HA's
-          # dashboard editor's YAML scalar reformatting (browser ignores
-          # whitespace between tags, so >|>|> all render identically).
+          # Order: the key figures and a plain-language status first, then
+          # the two charts, and the expert detail last. Every chart series
+          # stops at its data (extend_to: false) and shows no legend value
+          # (a legend value would be the last k's figure, not a summary).
+
           - type: markdown
             content: |
               ## DtACI Online Calibration  ·  FI bundle
-              Adaptive conformal inference applied per D(i) order statistic. Updated daily.
+              How well the price bands around the daily cost figures (D(k)) are calibrated. Updated once a day, when the day's prices are published.
               {% set e = "sensor.spot_price_predictor_duration_forecast" %}
               {% set tgt = state_attr(e, "dtaci_target_coverage") %}
               {% set cov = state_attr(e, "dtaci_fi_mean_coverage") %}
@@ -90,249 +90,6 @@ views:
               </table>
 
               <small><b>Realised</b> is the share of recent days (up to 30) on which the actual price statistic fell inside the published band, counted only once bands are live and shown only after 7 such days. <b>Adaptive level</b> is the level the calibrator is currently aiming for — a working parameter, not a measurement.</small>
-
-          # ── Per-k coverage bars (cheap end) ──────────────────────────
-          # Realised coverage: the share of the last (up to) 30 warm days
-          # on which the actual D(k) fell inside the band. Target = 0.90.
-          # No bar until a statistic has 7 warm days (the value is null).
-          # The y-axis runs 0..100 % so a low coverage stays visible.
-          # Multiplied by 100 in the data generator so the y-axis reads
-          # as a percentage directly (avoids axis-format formatter issues).
-          - type: custom:apexcharts-card
-            header:
-              show: true
-              title: "Per-k realised coverage — D_cheap (target 90 %)"
-            graph_span: 24h
-            span:
-              start: day
-            apex_config:
-              chart:
-                height: 320px
-                type: bar
-              plotOptions:
-                bar:
-                  horizontal: false
-                  columnWidth: "80%"
-                  dataLabels:
-                    position: "top"
-              dataLabels:
-                enabled: false
-              xaxis:
-                type: datetime
-                title:
-                  text: k
-                labels:
-                  datetimeUTC: false
-                  formatter: |
-                    EVAL: function (value, timestamp) {
-                      var ms = (timestamp != null) ? timestamp : value;
-                      return 'k' + (new Date(ms).getHours() + 1);
-                    }
-              yaxis:
-                min: 0
-                max: 100
-                decimalsInFloat: 1
-                title:
-                  text: coverage %
-              tooltip:
-                y:
-                  formatter: |
-                    EVAL: function (val) { return val.toFixed(2) + ' %'; }
-              annotations:
-                yaxis:
-                  - y: 90
-                    borderColor: "#16a34a"
-                    strokeDashArray: 4
-                    label:
-                      text: "target 90 %"
-                      borderColor: "#16a34a"
-                      style:
-                        color: "#16a34a"
-                        background: "rgba(255,255,255,0.85)"
-            series:
-              - entity: sensor.spot_price_predictor_duration_forecast
-                name: coverage
-                type: column
-                color_threshold:
-                  - value: 0
-                    color: "#A32D2D"
-                  - value: 85
-                    color: "#EF9F27"
-                  - value: 88
-                    color: "#1D9E75"
-                data_generator: |
-                  const diag = entity.attributes.dtaci_diagnostics;
-                  if (!diag || !diag.zones || !diag.zones.fi) return [];
-                  const cheap = diag.zones.fi.per_k.cheap;
-                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
-                  return Array.from({length: 24}, (_, i) => i + 1)
-                    .map(k => [
-                      base + (k - 1) * 3600000,
-                      cheap && cheap[k] && cheap[k].coverage != null
-                          ? cheap[k].coverage * 100
-                          : null,
-                    ]);
-
-          # ── Per-k coverage bars (peak end) ───────────────────────────
-          - type: custom:apexcharts-card
-            header:
-              show: true
-              title: "Per-k realised coverage — D_peak (target 90 %)"
-            graph_span: 24h
-            span:
-              start: day
-            apex_config:
-              chart:
-                height: 320px
-                type: bar
-              plotOptions:
-                bar:
-                  horizontal: false
-                  columnWidth: "80%"
-                  dataLabels:
-                    position: "top"
-              dataLabels:
-                enabled: false
-              xaxis:
-                type: datetime
-                title:
-                  text: k
-                labels:
-                  datetimeUTC: false
-                  formatter: |
-                    EVAL: function (value, timestamp) {
-                      var ms = (timestamp != null) ? timestamp : value;
-                      return 'k' + (new Date(ms).getHours() + 1);
-                    }
-              yaxis:
-                min: 0
-                max: 100
-                decimalsInFloat: 1
-                title:
-                  text: coverage %
-              tooltip:
-                y:
-                  formatter: |
-                    EVAL: function (val) { return val.toFixed(2) + ' %'; }
-              annotations:
-                yaxis:
-                  - y: 90
-                    borderColor: "#16a34a"
-                    strokeDashArray: 4
-                    label:
-                      text: "target 90 %"
-                      borderColor: "#16a34a"
-                      style:
-                        color: "#16a34a"
-                        background: "rgba(255,255,255,0.85)"
-            series:
-              - entity: sensor.spot_price_predictor_duration_forecast
-                name: coverage
-                type: column
-                color_threshold:
-                  - value: 0
-                    color: "#A32D2D"
-                  - value: 85
-                    color: "#EF9F27"
-                  - value: 88
-                    color: "#1D9E75"
-                data_generator: |
-                  const diag = entity.attributes.dtaci_diagnostics;
-                  if (!diag || !diag.zones || !diag.zones.fi) return [];
-                  const peak = diag.zones.fi.per_k.peak;
-                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
-                  return Array.from({length: 24}, (_, i) => i + 1)
-                    .map(k => [
-                      base + (k - 1) * 3600000,
-                      peak && peak[k] && peak[k].coverage != null
-                          ? peak[k].coverage * 100
-                          : null,
-                    ]);
-
-          # ── Per-k bias EMA (cheap + peak) ────────────────────────────
-          - type: custom:apexcharts-card
-            header:
-              show: true
-              title: "Per-k bias EMA  (consumer c/kWh)"
-            graph_span: 24h
-            span:
-              start: day
-            apex_config:
-              chart:
-                height: 420px
-                type: bar
-              plotOptions:
-                bar:
-                  dataLabels:
-                    position: "top"
-              dataLabels:
-                enabled: false
-              stroke:
-                show: true
-                width: 1
-              xaxis:
-                type: datetime
-                labels:
-                  datetimeUTC: false
-                  formatter: |
-                    EVAL: function (value, timestamp) {
-                      var ms = (timestamp != null) ? timestamp : value;
-                      return 'k' + (new Date(ms).getHours() + 1);
-                    }
-              yaxis:
-                decimalsInFloat: 2
-            series:
-              - entity: sensor.spot_price_predictor_duration_forecast
-                name: D_cheap
-                type: column
-                color: "#0EA5E9"
-                data_generator: |
-                  const diag = entity.attributes.dtaci_diagnostics;
-                  if (!diag || !diag.zones || !diag.zones.fi) return [];
-                  const cheap = diag.zones.fi.per_k.cheap;
-                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
-                  return Array.from({length: 24}, (_, i) => i + 1).map(k => [
-                    base + (k - 1) * 3600000,
-                    cheap[k] ? cheap[k].bias_ema * 100 : null
-                  ]);
-              - entity: sensor.spot_price_predictor_duration_forecast
-                name: D_peak
-                type: column
-                color: "#EF4444"
-                data_generator: |
-                  const diag = entity.attributes.dtaci_diagnostics;
-                  if (!diag || !diag.zones || !diag.zones.fi) return [];
-                  const peak = diag.zones.fi.per_k.peak;
-                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
-                  return Array.from({length: 24}, (_, i) => i + 1).map(k => [
-                    base + (k - 1) * 3600000,
-                    peak[k] ? peak[k].bias_ema * 100 : null
-                  ]);
-
-          # ── Dominant γ + weight entropy spotlight: D_peak(1) ─────────
-          - type: markdown
-            content: |
-              ### Spotlight  ·  D_peak(1)  (single priciest hour)
-              {% set d = state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_diagnostics") %}
-              {% if d and d.zones and d.zones.fi and d.zones.fi.per_k.peak[1] %}
-              {% set s = d.zones.fi.per_k.peak[1] %}
-              <table style="width:100%; max-width:520px; border-collapse:collapse; margin-top:8px;">
-              <colgroup><col style="width:50%"><col style="width:50%"></colgroup>
-              <tbody>
-              <tr><td style="padding:5px 8px;">n_updates</td><td style="padding:5px 8px; text-align:right;"><b>{{ s.n_updates }}</b></td></tr>
-              <tr><td style="padding:5px 8px;">bias_warm</td><td style="padding:5px 8px; text-align:right;">{{ "✅ warm" if s.bias_warm else "🟡 cold" }}</td></tr>
-              <tr><td style="padding:5px 8px;">realised coverage</td><td style="padding:5px 8px; text-align:right;"><b>{{ ((s.coverage * 100) | round(1)) ~ " %" if s.coverage is not none else "– (needs 7 warm days)" }}</b> <small>({{ s.coverage_days if s.coverage_days is defined else 0 }} d)</small></td></tr>
-              <tr><td style="padding:5px 8px;">adaptive level</td><td style="padding:5px 8px; text-align:right;">{{ ((s.adaptive_level * 100) | round(1)) ~ " %" if s.adaptive_level is defined and s.adaptive_level is not none else "–" }}</td></tr>
-              <tr><td style="padding:5px 8px;">alpha_agg</td><td style="padding:5px 8px; text-align:right;">{{ s.alpha_agg | round(3) }} <small>(target 0.10)</small></td></tr>
-              <tr><td style="padding:5px 8px;">bias_ema</td><td style="padding:5px 8px; text-align:right;"><b>{{ (s.bias_ema * 100) | round(2) }} c/kWh</b></td></tr>
-              <tr><td style="padding:5px 8px;">dominant γ</td><td style="padding:5px 8px; text-align:right;"><code>{{ s.dominant_gamma }}</code></td></tr>
-              <tr><td style="padding:5px 8px;">weight entropy</td><td style="padding:5px 8px; text-align:right;">{{ s.weight_entropy_bits | round(2) }} bits</td></tr>
-              <tr><td style="padding:5px 8px;">interval half-width</td><td style="padding:5px 8px; text-align:right;"><b>{{ (s.half_width * 100) | round(2) }} c/kWh</b></td></tr>
-              </tbody>
-              </table>
-              {% else %}
-              Awaiting first reconciliation cycle. Each forecast/actual day-pair adds one update; full warm-up takes ~14 days.
-              {% endif %}
 
           # ── Plain-language status (for non-technical users) ──────────
           # FI-only by construction: reads the dtaci_fi_* scalars, so no
@@ -366,11 +123,212 @@ views:
               **not measured yet**: it needs 7 days with live bands
               ({{ warm }}/{{ total }} statistics warmed up).{% endif %} Until warm-up
               finishes (~5–7 days) the bands stay at the point forecast — that
-              is intentional, not an error. The charts above are an advanced
+              is intentional, not an error. The charts below are an advanced
               diagnostic; you don't need them for day-to-day use.
               {% else %}
               _DtACI not yet enabled, or the coordinator hasn't completed its
               first cycle._
+              {% endif %}
+
+          # ── Realised coverage per statistic ──────────────────────────
+          # One bar pair per k: blue = D_cheap(k) (average of the k cheapest
+          # hours), red = D_peak(k) (k priciest). Height = share of the last
+          # (up to) 30 days with live bands on which the actual fell inside
+          # the band. No bar until a statistic has 7 such days. The solid
+          # green line is the 90 % target; the axis always runs 0–100 %.
+          # (apexcharts-card has only a time axis, so k is drawn as the hour
+          # of today: k1 = 00:00 … k24 = 23:00, relabelled k1…k24.)
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: How often the band held the actual price (%, target 90)
+            graph_span: 24h
+            span:
+              start: day
+            apex_config:
+              chart:
+                height: 300px
+              plotOptions:
+                bar:
+                  columnWidth: "75%"
+              dataLabels:
+                enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              noData:
+                text: Not measured yet — each statistic needs 7 days with live bands
+              xaxis:
+                type: datetime
+                labels:
+                  datetimeUTC: false
+                  formatter: |
+                    EVAL: function (value, timestamp) {
+                      var ms = (timestamp != null) ? timestamp : value;
+                      return 'k' + (new Date(ms).getHours() + 1);
+                    }
+              yaxis:
+                min: 0
+                max: 100
+                tickAmount: 5
+                labels:
+                  formatter: |
+                    EVAL: function (v) { return Math.round(v) + ' %'; }
+              tooltip:
+                shared: true
+                intersect: false
+                y:
+                  formatter: |
+                    EVAL: function (v) { return v == null ? '–' : v.toFixed(1) + ' %'; }
+              annotations:
+                yaxis:
+                  - y: 90
+                    borderColor: "#16a34a"
+                    borderWidth: 2
+                    strokeDashArray: 0
+                    label:
+                      text: "target 90 %"
+                      borderColor: "#16a34a"
+                      style:
+                        color: "#ffffff"
+                        background: "#16a34a"
+            series:
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest k hours
+                type: column
+                color: '#2563eb'
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const diag = entity.attributes.dtaci_diagnostics;
+                  if (!diag || !diag.zones || !diag.zones.fi) return [];
+                  const per = diag.zones.fi.per_k.cheap;
+                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
+                  return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                    base + (k - 1) * 3600000,
+                    per && per[k] && per[k].coverage != null ? per[k].coverage * 100 : null
+                  ]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Priciest k hours
+                type: column
+                color: '#dc2626'
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const diag = entity.attributes.dtaci_diagnostics;
+                  if (!diag || !diag.zones || !diag.zones.fi) return [];
+                  const per = diag.zones.fi.per_k.peak;
+                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
+                  return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                    base + (k - 1) * 3600000,
+                    per && per[k] && per[k].coverage != null ? per[k].coverage * 100 : null
+                  ]);
+
+          # ── Average forecast error per statistic ─────────────────────
+          # bias_ema = EMA of (actual − forecast) for each D(k), in c/kWh.
+          # Above zero: the forecast has been too LOW; below: too HIGH.
+          # The calibrator adds it back to the forecast once warm.
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Forecast error per statistic (c/kWh, + = forecast too low)
+            graph_span: 24h
+            span:
+              start: day
+            apex_config:
+              chart:
+                height: 300px
+              plotOptions:
+                bar:
+                  columnWidth: "75%"
+              dataLabels:
+                enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              xaxis:
+                type: datetime
+                labels:
+                  datetimeUTC: false
+                  formatter: |
+                    EVAL: function (value, timestamp) {
+                      var ms = (timestamp != null) ? timestamp : value;
+                      return 'k' + (new Date(ms).getHours() + 1);
+                    }
+              yaxis:
+                decimalsInFloat: 1
+              tooltip:
+                shared: true
+                intersect: false
+                y:
+                  formatter: |
+                    EVAL: function (v) { return v == null ? '–' : v.toFixed(2) + ' c/kWh'; }
+              annotations:
+                yaxis:
+                  - y: 0
+                    borderColor: "#6b7280"
+                    borderWidth: 2
+                    strokeDashArray: 0
+            series:
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest k hours
+                type: column
+                color: '#2563eb'
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const diag = entity.attributes.dtaci_diagnostics;
+                  if (!diag || !diag.zones || !diag.zones.fi) return [];
+                  const per = diag.zones.fi.per_k.cheap;
+                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
+                  return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                    base + (k - 1) * 3600000,
+                    per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
+                  ]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Priciest k hours
+                type: column
+                color: '#dc2626'
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const diag = entity.attributes.dtaci_diagnostics;
+                  if (!diag || !diag.zones || !diag.zones.fi) return [];
+                  const per = diag.zones.fi.per_k.peak;
+                  const b = new Date(); b.setHours(0,0,0,0); const base = b.getTime();
+                  return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                    base + (k - 1) * 3600000,
+                    per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
+                  ]);
+
+          # ── Advanced: one statistic in detail, and thresholds ────────
+          # ── Dominant γ + weight entropy spotlight: D_peak(1) ─────────
+          - type: markdown
+            content: |
+              ### Spotlight  ·  D_peak(1)  (single priciest hour)
+              {% set d = state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_diagnostics") %}
+              {% if d and d.zones and d.zones.fi and d.zones.fi.per_k.peak[1] %}
+              {% set s = d.zones.fi.per_k.peak[1] %}
+              <table style="width:100%; max-width:520px; border-collapse:collapse; margin-top:8px;">
+              <colgroup><col style="width:50%"><col style="width:50%"></colgroup>
+              <tbody>
+              <tr><td style="padding:5px 8px;">n_updates</td><td style="padding:5px 8px; text-align:right;"><b>{{ s.n_updates }}</b></td></tr>
+              <tr><td style="padding:5px 8px;">bias_warm</td><td style="padding:5px 8px; text-align:right;">{{ "✅ warm" if s.bias_warm else "🟡 cold" }}</td></tr>
+              <tr><td style="padding:5px 8px;">realised coverage</td><td style="padding:5px 8px; text-align:right;"><b>{{ ((s.coverage * 100) | round(1)) ~ " %" if s.coverage is not none else "– (needs 7 warm days)" }}</b> <small>({{ s.coverage_days if s.coverage_days is defined else 0 }} d)</small></td></tr>
+              <tr><td style="padding:5px 8px;">adaptive level</td><td style="padding:5px 8px; text-align:right;">{{ ((s.adaptive_level * 100) | round(1)) ~ " %" if s.adaptive_level is defined and s.adaptive_level is not none else "–" }}</td></tr>
+              <tr><td style="padding:5px 8px;">alpha_agg</td><td style="padding:5px 8px; text-align:right;">{{ s.alpha_agg | round(3) }} <small>(target 0.10)</small></td></tr>
+              <tr><td style="padding:5px 8px;">bias_ema</td><td style="padding:5px 8px; text-align:right;"><b>{{ (s.bias_ema * 100) | round(2) }} c/kWh</b></td></tr>
+              <tr><td style="padding:5px 8px;">dominant γ</td><td style="padding:5px 8px; text-align:right;"><code>{{ s.dominant_gamma }}</code></td></tr>
+              <tr><td style="padding:5px 8px;">weight entropy</td><td style="padding:5px 8px; text-align:right;">{{ s.weight_entropy_bits | round(2) }} bits</td></tr>
+              <tr><td style="padding:5px 8px;">interval half-width</td><td style="padding:5px 8px; text-align:right;"><b>{{ (s.half_width * 100) | round(2) }} c/kWh</b></td></tr>
+              </tbody>
+              </table>
+              {% else %}
+              Awaiting first reconciliation cycle. Each forecast/actual day-pair adds one update; full warm-up takes ~14 days.
               {% endif %}
 
           # ── Reference / threshold table ──────────────────────────────
