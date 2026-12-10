@@ -105,7 +105,7 @@ The first forecast appears within a few minutes. Bias correction needs a few day
 
 ## 4. Dashboard (optional)
 
-Ready-made ApexCharts cards are in [`docs/yaml_examples/`](docs/yaml_examples/). Copy one into a manual dashboard card. `forecast_v2_11_dashboard.yaml` is the recommended starting point.
+Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with three views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and solar irradiance), **Cost by duration** (D(k) with and without PV) and **DtACI** (calibration of the D(k) bands). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
 
 ---
 

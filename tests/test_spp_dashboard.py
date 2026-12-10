@@ -1,6 +1,7 @@
-"""Guard for docs/yaml_examples/forecast_and_cost_views.yaml.
+"""Guard for docs/yaml_examples/spp_dashboard.yaml (Forecast, Cost by
+duration and DtACI views).
 
-The two views promise to show only data Spot Price Predictor itself
+The views promise to show only data Spot Price Predictor itself
 provides, and never to splice the forecast onto published prices or to
 clip prices at zero. These tests keep those promises true when the
 integration's attribute names change.
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-VIEWS = REPO / "docs" / "yaml_examples" / "forecast_and_cost_views.yaml"
+VIEWS = REPO / "docs" / "yaml_examples" / "spp_dashboard.yaml"
 SRC = "\n".join(
     (REPO / "custom_components" / "spot_price_predictor" / f).read_text(encoding="utf-8")
     for f in ("coordinator.py", "sensor.py"))

@@ -101,7 +101,7 @@ def test_bundle_cold_start_reports_no_coverage_but_an_adaptive_level():
 
 
 # ---------------------------------------------------------------- the card
-CARD = REPO / "docs" / "yaml_examples" / "dtaci_diagnostics_card.yaml"
+CARD = REPO / "docs" / "yaml_examples" / "spp_dashboard.yaml"
 
 
 def _markdowns():
@@ -163,7 +163,13 @@ def test_card_renders_measured_coverage_once_warm():
     assert f"{round(diag['mean_coverage'] * 100, 1)} %" in text
 
 
-def test_card_never_labels_the_adaptive_level_realized():
+def test_card_labels_only_measured_coverage_realized():
+    """The card's "Realized" figure must be the measured coverage
+    (dtaci_fi_mean_coverage since v2.22.3), never the adaptive level, and
+    its maths must be guarded against the null it is during warm-up."""
     raw = CARD.read_text(encoding="utf-8")
-    assert "Realized" not in raw
+    assert "adaptive_level" not in raw.split("  - title: DtACI\n", 1)[1]
+    for line in raw.splitlines():
+        if "**Realized**" in line:
+            assert "cov" in line and "is not none" in line, line
     assert 'dtaci_fi_mean_coverage") * 100' not in raw     # unguarded maths
