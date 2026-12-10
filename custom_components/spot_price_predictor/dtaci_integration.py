@@ -37,6 +37,14 @@ _LOGGER = logging.getLogger(__name__)
 BUNDLE_STATE_GLOB = "dtaci_dk_*.json"
 """Per-zone bundle state files inside the DtACI state directory."""
 
+PENDING_STATE_FILE = "dtaci_pending.json"
+"""The D(k) forecasts awaiting their actual day, and the days already fed
+to the bundles. Kept on disk (v2.22.5) because a forecast can only be
+recorded honestly BEFORE its day's prices are published: one lost to a
+restart between publication and the day itself can never be re-recorded,
+so that day's update was silently skipped. Deliberately not named
+`dtaci_dk_*.json`, which the coordinator's stale-zone clean-up deletes."""
+
 FINGERPRINT_FILE = "model_fingerprint.json"
 """Sidecar recording which model taught the bundles in this directory.
 
@@ -141,7 +149,10 @@ def discard_bundles_if_model_changed(
 
     discarded: list[str] = []
     if state_dir.exists():
-        for state_file in sorted(state_dir.glob(BUNDLE_STATE_GLOB)):
+        # Pending forecasts were issued by the old model: pairing them with
+        # actuals would teach the fresh bundles the old model's error.
+        pending = sorted(state_dir.glob(PENDING_STATE_FILE))
+        for state_file in sorted(state_dir.glob(BUNDLE_STATE_GLOB)) + pending:
             try:
                 state_file.unlink()
                 discarded.append(state_file.name)
@@ -173,6 +184,49 @@ def _write_fingerprint(path: Path, model_fingerprint: str,
     except Exception as exc:
         _LOGGER.warning("DtACI: could not record fingerprint %s: %s",
                          path, exc)
+
+
+def save_pending(
+    state_path: Path,
+    forecast_history: dict[str, dict[str, dict[str, list[float]]]],
+    reconciled: set[tuple[str, str]],
+) -> None:
+    """Persist the pending D(k) forecasts and the reconciled (zone, date)
+    keys atomically. See `PENDING_STATE_FILE` for why."""
+    _atomic_write_json(state_path, {
+        "version": 1,
+        "forecasts": forecast_history,
+        "reconciled": sorted([zone, date] for zone, date in reconciled),
+    })
+
+
+def load_pending(
+    state_path: Path,
+) -> tuple[dict[str, dict[str, dict[str, list[float]]]], set[tuple[str, str]]]:
+    """Read what `save_pending` wrote. A missing or unreadable file gives
+    empty state: the cost is the same skipped days as before v2.22.5,
+    never a wrong update."""
+    if not state_path.exists():
+        return {}, set()
+    try:
+        with open(state_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        forecasts: dict[str, dict[str, dict[str, list[float]]]] = {}
+        for date_str, zones in (raw.get("forecasts") or {}).items():
+            for zone, entry in (zones or {}).items():
+                cheap = [float(v) for v in entry["cheap"]]
+                peak = [float(v) for v in entry["peak"]]
+                if len(cheap) >= 24 and len(peak) >= 24:
+                    forecasts.setdefault(str(date_str), {})[str(zone)] = {
+                        "cheap": cheap[:24], "peak": peak[:24]}
+        reconciled = {(str(z), str(d)) for z, d in raw.get("reconciled") or []}
+        return forecasts, reconciled
+    except Exception as exc:
+        _LOGGER.warning(
+            "DtACI: pending state %s unreadable (%s); starting without it",
+            state_path, exc,
+        )
+        return {}, set()
 
 
 def save_bundle(state_path: Path, bundle: DkDtACIBundle) -> None:
