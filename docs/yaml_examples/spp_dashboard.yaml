@@ -123,25 +123,39 @@ views:
                   in_chart: false
                   in_header: true
               - entity: sensor.spot_price_predictor_price_forecast
-                attribute: week_avg_eur_kwh
+                # Read from the current state, not via `attribute:`: the card
+                # takes an attribute from recorded history, and Home Assistant
+                # does not record this sensor's attributes (the forecast list
+                # is over the recorder's 16 KB limit), which showed N/A.
                 name: Forecast 7-day average
-                transform: return x * 100
                 unit: c/kWh
                 float_precision: 2
                 yaxis_id: price
                 show:
                   in_chart: false
                   in_header: true
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const v = entity.attributes.week_avg_eur_kwh;
+                  return v == null ? [] : [[Date.now(), v * 100]];
               - entity: sensor.spot_price_predictor_price_forecast
-                attribute: week_avg_effective_eur_kwh
+                # Read from the current state, not via `attribute:`: the card
+                # takes an attribute from recorded history, and Home Assistant
+                # does not record this sensor's attributes (the forecast list
+                # is over the recorder's 16 KB limit), which showed N/A.
                 name: Own price 7-day average (with PV)
-                transform: return x * 100
                 unit: c/kWh
                 float_precision: 2
                 yaxis_id: price
                 show:
                   in_chart: false
                   in_header: true
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const v = entity.attributes.week_avg_effective_eur_kwh;
+                  return v == null ? [] : [[Date.now(), v * 100]];
               - entity: sensor.spot_price_predictor_price_forecast
                 name: Buy price, forecast (area)
                 yaxis_id: price

@@ -143,3 +143,12 @@ def test_se1_view_applies_the_switch_rule():
                          "score": {**score, "top": _seg(2.6)}},
                         now_iso="2026-12-10T12:00:00+00:00")
     assert "| 11 days | ⏳ |" in early and "| 2.6 % | ❌ |" in early
+
+
+def test_no_series_reads_an_attribute_from_history():
+    """apexcharts-card takes `attribute:` values from recorded history, and
+    Home Assistant does not record the forecast sensor's attributes (over
+    the recorder's 16 KB limit), so such a series always shows N/A. Read
+    attributes in a data_generator, which sees the current state."""
+    for s in _series():
+        assert "attribute" not in s, s["name"]
