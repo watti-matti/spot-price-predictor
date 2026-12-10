@@ -171,7 +171,7 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 | Attribute | Type | Description |
 |---|---|---|
 | `forecast` | array[170] | One entry per hour. Keys: `timestamp`, `spot_eur_mwh`, `consumer_eur_kwh`, `wind`, `solar`, `temp`, `P5_eur_mwh`, `P25_eur_mwh`, `P50_eur_mwh`, `P75_eur_mwh`, `P95_eur_mwh`. PV-aware extra keys when enabled: `pv_production_kwh`, `baseload_kwh`, `effective_eur_kwh`, `net_household_cost_eur`, `is_export_hour`, `sell_eur_kwh`. While the FI–SE1 term runs (v2.22.0): `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh`, `fi_without_se1_eur_mwh`; a published hour shows them only as issued. |
-| `se1_term` | dict | v2.22.0 FI–SE1 term: `mode` (off / shadow / on), `applied` (ran this cycle), `reason` (why not), `score` (the daily 06 UTC forecast with and without the term against the published price: `all`, `top` (≥ 123.5 EUR/MWh) and `lead_day_1` … `lead_day_7`, each with `hours`, `mae_without`, `mae_with`, `change_pct`, `bias_without`, `bias_with`). Example card: [docs/yaml_examples/se1_term_card.yaml](docs/yaml_examples/se1_term_card.yaml). |
+| `se1_term` | dict | v2.22.0 FI–SE1 term: `mode` (off / shadow / on), `applied` (ran this cycle), `reason` (why not), `score` (the daily 06 UTC forecast with and without the term against the published price: `all`, `top` (≥ 123.5 EUR/MWh) and `lead_day_1` … `lead_day_7`, each with `hours`, `mae_without`, `mae_with`, `change_pct`, `bias_without`, `bias_with`). |
 | `current_spot_eur_mwh` | float | Spot price for the current hour. |
 | `forecast_hours` | int | Length of the `forecast` array. |
 | `operator` | string | Configured distribution operator. |

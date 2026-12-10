@@ -25,7 +25,7 @@
       },
       "optional_apis": {
         "title": "Valinnaiset tietolähteet",
-        "description": "Rajat ylittävät hintatiedot parantavat ennusteita Ruotsin ja Viron hintadatalla — ei API-avainta tarvita. Fingrid API-avainta suositellaan: sen avulla saadaan ydinvoiman saatavuustiedot sekä Fingridin vuorokausiennusteet kulutuksesta, tuulivoimasta ja aurinkovoimasta. Ilman avainta malli olettaa kaikkien ydinvoimayksiköiden olevan käynnissä, joten ennusteet ovat epätarkempia käyttökatkojen aikana. Avaimen saa ilmaiseksi osoitteesta data.fingrid.fi.\n\nApexCharts-kojelauta: https://github.com/watti-matti/spot-price-predictor/blob/main/docs/yaml_examples/apexcharts_dashboard.yaml",
+        "description": "Rajat ylittävät hintatiedot parantavat ennusteita Ruotsin ja Viron hintadatalla — ei API-avainta tarvita. Fingrid API-avainta suositellaan: sen avulla saadaan ydinvoiman saatavuustiedot sekä Fingridin vuorokausiennusteet kulutuksesta, tuulivoimasta ja aurinkovoimasta. Ilman avainta malli olettaa kaikkien ydinvoimayksiköiden olevan käynnissä, joten ennusteet ovat epätarkempia käyttökatkojen aikana. Avaimen saa ilmaiseksi osoitteesta data.fingrid.fi.\n\nApexCharts-kojelauta: https://github.com/watti-matti/spot-price-predictor/blob/main/docs/yaml_examples/spp_dashboard.yaml",
         "data": {
           "fingrid_api_key": "Fingrid API-avain (suositeltu, ilmainen osoitteessa data.fingrid.fi)",
           "enable_neighbor_prices": "Ota käyttöön rajat ylittävät hintatiedot (Ruotsi SE1/SE3, Viro)",
