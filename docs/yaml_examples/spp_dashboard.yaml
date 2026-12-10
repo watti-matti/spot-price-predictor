@@ -1,6 +1,6 @@
 # ════════════════════════════════════════════════════════════════════════
-# Spot Price Predictor — example dashboard: three views under one
-# sidebar entry: Forecast · Cost by duration · DtACI
+# Spot Price Predictor — example dashboard: four views under one
+# sidebar entry: Forecast · Cost by duration · DtACI · SE1 shadow
 # ════════════════════════════════════════════════════════════════════════
 #
 # Every number on these views comes from Spot Price Predictor itself.
@@ -21,6 +21,8 @@
 #   sensor.spot_price_predictor_price_forecast
 #       forecast[]: timestamp, consumer_eur_kwh, sell_eur_kwh*, wind, temp,
 #                   solar; week_avg_eur_kwh, week_avg_effective_eur_kwh*
+#       se1_term and the forecast rows' SE1 fields (SE1 shadow view; see
+#                   the comment above that view)
 #   sensor.spot_price_predictor_spot_electricity_price
 #       timeline[]: published consumer price (spot + margin + transfer +
 #                   tax + VAT), today and, after ~14:00, tomorrow
@@ -1045,3 +1047,167 @@ views:
                   Citations: Gibbs & Candès JMLR 25 (2024) · Uniejewski et al.
                   Energy Economics 2016 · Gneiting & Raftery JASA 2007 ·
                   Cesa-Bianchi & Lugosi 2006.
+
+  # ── View 4: FI–SE1 term, shadow score ────────────────────────────────
+  # v2.22.0 adds an FI–SE1 price-coupling term. In shadow mode the
+  # published forecast is the one WITHOUT the term; both are issued and
+  # scored against the published price every day. Reads
+  # sensor.spot_price_predictor_price_forecast:
+  #   se1_term  {mode, applied, reason, score}; score has `since`,
+  #             `pending_days` and, per segment (all, top = published
+  #             >= 123.5 EUR/MWh, lead_day_1..7): hours, mae_without,
+  #             mae_with, change_pct, bias_without, bias_with
+  #   forecast  rows with se1_eur_mwh, fi_with_se1_eur_mwh,
+  #             fi_without_se1_eur_mwh while the term runs, and
+  #             published_spot_eur_mwh once the day's prices are out.
+  # Switch rule (docs/PLAN_SE1_TERM.md): at least four weeks in shadow,
+  # all hours better, and the top hours no more than 2 % worse.
+  - title: SE1 shadow
+    path: se1
+    icon: mdi:scale-balance
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: vertical-stack
+            grid_options:
+              columns: 15
+              rows: auto
+            cards:
+              - type: markdown
+                content: |
+                  ## FI–SE1 coupling term · shadow score
+                  {%- set t = state_attr("sensor.spot_price_predictor_price_forecast", "se1_term") or {} %}
+                  {%- set s = t.get("score") or {} %}
+                  {%- set a = s.get("all") or {} %}
+                  {%- set top = s.get("top") or {} %}
+                  {%- set days = ((as_timestamp(now()) - as_timestamp((s.get("since") or "")[:10] ~ "T00:00:00+00:00")) / 86400) | int if s.get("since") else 0 %}
+                  **Mode:** {{ t.get("mode") or "–" }} · **this update:** {{ "applied" if t.get("applied") else "not applied" }}{% if t.get("reason") %} ({{ t.get("reason") }}){% endif %}
+
+                  Scored since {{ (s.get("since") or "")[:10] if s.get("since") else "–" }} ({{ days }} days) · {{ s.get("pending_days") or 0 }} forecast day(s) still maturing.
+
+                  | Switch rule | Needed | Now | |
+                  |---|---|---|---|
+                  | Shadow period | ≥ 28 days | {{ days }} days | {{ "✅" if days >= 28 else "⏳" }} |
+                  | All hours, MAE change | < 0 % | {{ (a.get("change_pct") ~ " %") if a.get("change_pct") is not none else "–" }} | {{ "–" if a.get("change_pct") is none else ("✅" if a.get("change_pct") < 0 else "❌") }} |
+                  | Top hours, MAE change | ≤ +2 % | {{ (top.get("change_pct") ~ " %") if top.get("change_pct") is not none else "–" }} | {{ "–" if top.get("change_pct") is none else ("✅" if top.get("change_pct") <= 2 else "❌") }} |
+
+                  | Segment | Hours | MAE without | MAE with | Change | Bias without | Bias with |
+                  |---|--:|--:|--:|--:|--:|--:|
+                  {%- for seg in ["all", "top", "lead_day_1", "lead_day_2", "lead_day_3", "lead_day_4", "lead_day_5", "lead_day_6", "lead_day_7"] %}
+                  {%- set r = s.get(seg) or {} %}
+                  | {{ seg | replace("lead_day_", "day ") }} | {{ r.get("hours") or 0 }} | {{ r.get("mae_without") if r.get("mae_without") is not none else "–" }} | {{ r.get("mae_with") if r.get("mae_with") is not none else "–" }} | {{ (r.get("change_pct") ~ " %") if r.get("change_pct") is not none else "–" }} | {{ r.get("bias_without") if r.get("bias_without") is not none else "–" }} | {{ r.get("bias_with") if r.get("bias_with") is not none else "–" }} |
+                  {%- endfor %}
+
+                  <small>MAE and bias in EUR/MWh against the published spot price; bias = forecast − published. "Top" = hours published at ≥ 123.5 EUR/MWh.</small>
+              - type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: FI forecast with and without the SE1 term (EUR/MWh)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Now
+                apex_config:
+                  chart:
+                    height: 320
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: price
+                    decimals: 0
+                    apex_config:
+                      forceNiceScale: true
+                      title:
+                        text: Spot (EUR/MWh)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: Published spot
+                    type: area
+                    curve: smooth
+                    color: '#6b7280'
+                    stroke_width: 1
+                    opacity: 0.35
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.published_spot_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.published_spot_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: FI forecast without the term (published in shadow)
+                    type: line
+                    curve: smooth
+                    color: '#dc2626'
+                    stroke_width: 3
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.fi_without_se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.fi_without_se1_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: FI forecast with the term
+                    type: line
+                    curve: smooth
+                    color: '#7c3aed'
+                    stroke_width: 3
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.fi_with_se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.fi_with_se1_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: SE1 forecast
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.se1_eur_mwh]);

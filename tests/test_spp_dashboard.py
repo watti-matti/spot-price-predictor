@@ -1,5 +1,5 @@
 """Guard for docs/yaml_examples/spp_dashboard.yaml (Forecast, Cost by
-duration and DtACI views).
+duration, DtACI and SE1 shadow views).
 
 The views promise to show only data Spot Price Predictor itself
 provides, and never to splice the forecast onto published prices or to
@@ -88,3 +88,58 @@ def test_legends_show_no_end_of_window_values():
     for s in _series():
         if "data_generator" in s:
             assert (s.get("show") or {}).get("legend_value") is False, s["name"]
+
+
+# ── SE1 shadow view ────────────────────────────────────────────────────
+
+def _se1_markdown() -> str:
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(VIEWS.read_text(encoding="utf-8"))
+    view = next(v for v in doc["views"] if v.get("title") == "SE1 shadow")
+    stack = view["sections"][0]["cards"][0]["cards"]
+    return next(c["content"] for c in stack if c["type"] == "markdown")
+
+
+def _render_se1(se1_term, now_iso: str = "2026-12-27T12:00:00+00:00") -> str:
+    jinja2 = pytest.importorskip("jinja2")
+    from datetime import datetime
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    env.globals.update(
+        state_attr=lambda e, a: se1_term if a == "se1_term" else None,
+        now=lambda: datetime.fromisoformat(now_iso),
+        as_timestamp=lambda v: (v if isinstance(v, datetime)
+                                else datetime.fromisoformat(v)).timestamp(),
+    )
+    return env.from_string(_se1_markdown()).render()
+
+
+def _seg(change, hours=500):
+    return {"hours": hours, "mae_without": 10.0, "mae_with": 10.0 * (1 + change / 100),
+            "change_pct": change, "bias_without": 1.0, "bias_with": 0.5}
+
+
+@pytest.mark.parametrize("se1_term", [
+    None,                                              # attribute missing
+    {"mode": "shadow", "applied": False, "reason": "no SE1 forecast",
+     "score": None},                                   # never scored
+    {"mode": "shadow", "applied": True, "reason": None,
+     "score": {"since": "2026-11-29T06", "pending_days": 7,
+               "all": {"hours": 0}, "top": {"hours": 0}}},   # nothing matured
+])
+def test_se1_view_renders_dashes_before_there_is_a_score(se1_term):
+    out = _render_se1(se1_term)
+    assert "None" not in out and "%%" not in out
+    assert "❌" not in out and "✅ |\n| Top" not in out
+
+
+def test_se1_view_applies_the_switch_rule():
+    score = {"since": "2026-11-29T06", "pending_days": 7,
+             "all": _seg(-4.1), "top": _seg(1.5),
+             **{f"lead_day_{d}": _seg(-3.0, 100) for d in range(1, 8)}}
+    out = _render_se1({"mode": "shadow", "applied": True, "reason": None, "score": score})
+    assert "| 28 days | ✅ |" in out
+    assert "| -4.1 % | ✅ |" in out and "| 1.5 % | ✅ |" in out
+    early = _render_se1({"mode": "shadow", "applied": True, "reason": None,
+                         "score": {**score, "top": _seg(2.6)}},
+                        now_iso="2026-12-10T12:00:00+00:00")
+    assert "| 11 days | ⏳ |" in early and "| 2.6 % | ❌ |" in early

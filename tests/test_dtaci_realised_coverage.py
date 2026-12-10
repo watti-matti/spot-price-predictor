@@ -118,7 +118,9 @@ def _markdowns():
         elif isinstance(c, list):
             for v in c:
                 walk(v)
-    walk(doc)
+    # Only the DtACI view: the dashboard's other views read other sensors.
+    walk([v for v in doc["views"] if v.get("title") == "DtACI"])
+    assert out, "the DtACI view has no markdown cards"
     return out
 
 

@@ -105,7 +105,7 @@ The first forecast appears within a few minutes. Bias correction needs a few day
 
 ## 4. Dashboard (optional)
 
-Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with three views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and solar irradiance), **Cost by duration** (D(k) with and without PV) and **DtACI** (calibration of the D(k) bands). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
+Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with four views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and solar irradiance), **Cost by duration** (D(k) with and without PV), **DtACI** (calibration of the D(k) bands) and **SE1 shadow** (the FI–SE1 term's live score against its switch rule). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
 
 ---
 
