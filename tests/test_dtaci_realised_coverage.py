@@ -170,7 +170,27 @@ def test_card_labels_only_measured_coverage_realized():
     (dtaci_fi_mean_coverage since v2.22.3), never the adaptive level, and
     its maths must be guarded against the null it is during warm-up."""
     raw = CARD.read_text(encoding="utf-8")
-    assert "adaptive_level" not in raw.split("  - title: DtACI\n", 1)[1]
+    # The adaptive level may be charted (it exists before coverage is
+    # measured), but only in a series that says it is not a measurement.
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(raw)
+    view = next(v for v in doc["views"] if v.get("title") == "DtACI")
+
+    def series(c):
+        if isinstance(c, dict):
+            if c.get("type") == "custom:apexcharts-card":
+                yield from c["series"]
+            for v in c.values():
+                yield from series(v)
+        elif isinstance(c, list):
+            for v in c:
+                yield from series(v)
+    level = [s for s in series(view) if "adaptive_level" in s.get("data_generator", "")]
+    assert level, "the band level is no longer charted"
+    for s in level:
+        assert "not measured" in s["name"] and "coverage" not in s["data_generator"], s["name"]
+    for c in _markdowns():
+        assert "adaptive_level" not in c
     for line in raw.splitlines():
         if "**Realized**" in line:
             assert "cov" in line and "is not none" in line, line
