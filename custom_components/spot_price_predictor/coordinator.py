@@ -1251,8 +1251,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             return
         try:
             from .dtaci_integration import (
+                PENDING_STATE_FILE,
                 discard_bundles_if_model_changed,
                 load_or_create_bundle,
+                load_pending,
             )
             base = Path(self.hass.config.path()) / ".storage" / f"{DOMAIN}_dtaci"
             base.mkdir(parents=True, exist_ok=True)
@@ -1269,6 +1271,15 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 self._dtaci_bundles[zone] = load_or_create_bundle(
                     path, target_coverage=DTACI_TARGET_COVERAGE,
                 )
+            # Forecasts recorded before a restart (v2.22.5). Without them a
+            # restart between publication and the day itself skipped that
+            # day's update for good. In-memory entries win: they are newer.
+            forecasts, reconciled = load_pending(base / PENDING_STATE_FILE)
+            for date_str, zones in forecasts.items():
+                slot = self._dk_forecast_history.setdefault(date_str, {})
+                for zone, entry in zones.items():
+                    slot.setdefault(zone, entry)
+            self._dk_reconciled_dates |= reconciled
             # Remove stale state files for de-scoped zones (SE1/SE3/EE).
             for stale in base.glob("dtaci_dk_*.json"):
                 zone = stale.stem.replace("dtaci_dk_", "")
@@ -1399,6 +1410,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         for old in list(self._dk_forecast_history.keys()):
             if old < cutoff:
                 del self._dk_forecast_history[old]
+        # Same window for the fed-once keys, now that they are persisted.
+        self._dk_reconciled_dates = {
+            key for key in self._dk_reconciled_dates if key[1] >= cutoff}
 
     def _dtaci_reconcile_actuals(
         self, duration_forecast: list[dict[str, Any]],
@@ -1479,6 +1493,12 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 save_bundle(path, bundle)
         except Exception as err:
             _LOGGER.warning("DtACI: save_bundle failed: %s", err)
+        try:
+            from .dtaci_integration import PENDING_STATE_FILE, save_pending
+            save_pending(self._dtaci_state_dir / PENDING_STATE_FILE,
+                         self._dk_forecast_history, self._dk_reconciled_dates)
+        except Exception as err:
+            _LOGGER.warning("DtACI: save_pending failed: %s", err)
 
     # ── Learned lead-time price-uncertainty layer ─────────────────
 
