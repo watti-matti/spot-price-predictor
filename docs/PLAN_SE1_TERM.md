@@ -148,7 +148,7 @@ New SE1 test files and what they cover:
 | `test_se1_coordinator_wiring.py` | `known_prices.shown_forecast` (a published hour shows SE1 values only as issued), plus source guards for the coordinator wiring, which needs HA to import |
 | `test_pipeline.py` | shadow / on / off, fingerprint only when on, missing artifact |
 
-- **Dashboard example:** `docs/yaml_examples/se1_term_card.yaml` shows the shadow-score table and a chart of FI with and without the term, SE1 and the published price. It passes the dashboard lint. (Removed on 2026-12-10 when the examples were reduced to `spp_dashboard.yaml`; it remains in git history.)
+- **Dashboard example:** `docs/yaml_examples/se1_term_card.yaml` shows the shadow-score table and a chart of FI with and without the term, SE1 and the published price. It passes the dashboard lint. (Removed on 2026-12-10; the same score is now the SE1 shadow view of `docs/yaml_examples/spp_dashboard.yaml`.)
 - **Full suite:** 788 passed, 5 skipped.
 
 **The original step:**
