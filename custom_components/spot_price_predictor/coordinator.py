@@ -299,6 +299,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # can show data from the beginning of the day, not just from
         # the last refresh time. Key = ISO timestamp, value = forecast entry.
         self._forecast_history: dict[str, dict] = {}
+        self._forecast_history_path: Path | None = None
 
         # v2.6.0 — additive L1+L2+L3+L4+floor+calibrators pipeline.
         # Runs alongside the v2.2 model; its outputs land in additional
@@ -1569,6 +1570,24 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Issued forecast: load failed (%s); starting empty", err)
             self._issued = _kp.IssuedForecastLedger()
+        # The last 24 h of forecast rows (v2.22.6). They were kept only in
+        # memory, so after a restart the forecast began at the restart and
+        # today's PV-aware D(k), which needs today's elapsed hours, was
+        # missing until the next day.
+        try:
+            base = Path(self.hass.config.path()) / ".storage"
+            self._forecast_history_path = base / f"{DOMAIN}_forecast_history.json"
+            if self._forecast_history_path.exists():
+                raw = json.loads(
+                    self._forecast_history_path.read_text(encoding="utf-8"))
+                cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                for row in raw.get("rows", []) if isinstance(raw, dict) else []:
+                    ts = row.get("timestamp") if isinstance(row, dict) else None
+                    if ts and ts >= cutoff:
+                        # rows of this run, if any, are newer and win
+                        self._forecast_history.setdefault(ts, row)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Forecast history: load failed (%s); starting empty", err)
         try:
             base = Path(self.hass.config.path()) / ".storage"
             self._se1_shadow_path = base / f"{DOMAIN}_se1_shadow.json"
@@ -1578,6 +1597,21 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("SE1 shadow score: load failed (%s); starting empty", err)
             self._se1_shadow = _se1s.Se1ShadowScore()
+
+    def _forecast_history_save(self) -> None:
+        """Persist the rolling forecast history. Best-effort."""
+        path = getattr(self, "_forecast_history_path", None)
+        if path is None:
+            return
+        try:
+            rows = sorted(self._forecast_history.values(),
+                          key=lambda r: r["timestamp"])
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": 1, "rows": rows}, default=float),
+                           encoding="utf-8")
+            tmp.replace(path)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Forecast history: save failed: %s", err)
 
     def _issued_save(self) -> None:
         if self._issued is None or self._issued_path is None:
@@ -2021,6 +2055,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             self._forecast_history = {
                 k: v for k, v in self._forecast_history.items() if k >= cutoff
             }
+            await self.hass.async_add_executor_job(self._forecast_history_save)
 
             # Build combined forecast from history (sorted by timestamp)
             combined_forecast = sorted(

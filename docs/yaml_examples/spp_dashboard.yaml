@@ -160,6 +160,9 @@ views:
                 data_generator: >
                   const pts = (entity.attributes.forecast || [])
                     .filter(f => f.consumer_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
                     .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
                   if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
                   - 1][1]]);
@@ -264,6 +267,9 @@ views:
                 data_generator: >
                   const pts = (entity.attributes.forecast || [])
                     .filter(f => f.consumer_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
                     .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
                   if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
                   - 1][1]]);
@@ -285,6 +291,9 @@ views:
                 data_generator: >
                   const pts = (entity.attributes.forecast || [])
                     .filter(f => f.sell_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
                     .map(f => [new Date(f.timestamp).getTime(), f.sell_eur_kwh * 100]);
                   if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
                   - 1][1]]);
@@ -844,7 +853,7 @@ views:
                         text: coverage %
                 series:
                   - entity: sensor.spot_price_predictor_duration_forecast
-                    name: coverage
+                    name: measured coverage
                     yaxis_id: cov
                     type: column
                     show:
@@ -865,6 +874,28 @@ views:
                       return Array.from({length: 24}, (_, i) => i + 1).map(k => [
                         base + (k - 1) * 3600000,
                         per && per[k] && per[k].coverage != null ? per[k].coverage * 100 : null
+                      ]);
+                  - entity: sensor.spot_price_predictor_duration_forecast
+                    # Not a measurement: the coverage level DtACI is currently
+                    # steering the band to. It exists from the first update,
+                    # so the chart shows something while coverage is still
+                    # being measured (7 warm days per k).
+                    name: band level aimed at (not measured)
+                    yaxis_id: cov
+                    type: line
+                    color: '#6b7280'
+                    stroke_width: 2
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      const diag = entity.attributes.dtaci_diagnostics;
+                      if (!diag || !diag.zones || !diag.zones.fi) return [];
+                      const per = diag.zones.fi.per_k.cheap;
+                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                      return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                        base + (k - 1) * 3600000,
+                        per && per[k] && per[k].adaptive_level != null ? per[k].adaptive_level * 100 : null
                       ]);
               - type: custom:apexcharts-card
                 header:
@@ -921,7 +952,7 @@ views:
                         text: coverage %
                 series:
                   - entity: sensor.spot_price_predictor_duration_forecast
-                    name: coverage
+                    name: measured coverage
                     yaxis_id: cov
                     type: column
                     show:
@@ -942,6 +973,28 @@ views:
                       return Array.from({length: 24}, (_, i) => i + 1).map(k => [
                         base + (k - 1) * 3600000,
                         per && per[k] && per[k].coverage != null ? per[k].coverage * 100 : null
+                      ]);
+                  - entity: sensor.spot_price_predictor_duration_forecast
+                    # Not a measurement: the coverage level DtACI is currently
+                    # steering the band to. It exists from the first update,
+                    # so the chart shows something while coverage is still
+                    # being measured (7 warm days per k).
+                    name: band level aimed at (not measured)
+                    yaxis_id: cov
+                    type: line
+                    color: '#6b7280'
+                    stroke_width: 2
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      const diag = entity.attributes.dtaci_diagnostics;
+                      if (!diag || !diag.zones || !diag.zones.fi) return [];
+                      const per = diag.zones.fi.per_k.peak;
+                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                      return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                        base + (k - 1) * 3600000,
+                        per && per[k] && per[k].adaptive_level != null ? per[k].adaptive_level * 100 : null
                       ]);
               - type: custom:apexcharts-card
                 header:
