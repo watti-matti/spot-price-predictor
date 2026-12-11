@@ -1467,9 +1467,15 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
     def _dtaci_attach_bands(
         self, duration_forecast: list[dict[str, Any]],
     ) -> None:
-        """Mutate forecast entries to add `dk_cheap_lower/upper_eur_kwh`
-        and `dk_peak_lower/upper_eur_kwh`. No-op for actual entries
-        (their bands collapse to the actual; meaningless to display)."""
+        """Mutate forecast entries to add the bias-corrected
+        `dk_*_corrected_eur_kwh` (and `dk_*_pv_corrected_eur_kwh` with PV)
+        and the `dk_*_lower/upper_eur_kwh` bands around them. No-op for
+        actual entries (their bands collapse to the actual; meaningless
+        to display).
+
+        Must run after `_dtaci_record_forecasts`: that stores the raw
+        `dk_*_eur_kwh`, which this leaves untouched, so the bias EMA keeps
+        learning from uncorrected forecasts."""
         bundle = self._dtaci_bundles.get("fi")
         if bundle is None:
             return

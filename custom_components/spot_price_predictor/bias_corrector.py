@@ -57,8 +57,9 @@ state wipe (per-hour bins, cadence 1/day): mean bias -5.14 EUR/MWh with
 the zero-init 14-day/14-warmup default, +0.09 with a 3-day half-life,
 no warm-up gate and `adaptive_init`.
 
-Default is False so existing callers (the DtACI D(k) bundles) keep their
-measured behaviour; `PerHourBiasCorrector` opts in.
+Default is False for backward compatibility of bare callers and v1
+state; `PerHourBiasCorrector` and the DtACI D(k) bundles opt in. State
+saved without it is converted by `adopt_adaptive_init`.
 
 State is JSON-serialisable for persistence across HA restarts.
 """
@@ -185,6 +186,28 @@ class OnlineBiasCorrector:
             (1.0 - l) * self.abs_bias_estimate + l * abs_err
         )
         self.n_updates += 1
+
+    def adopt_adaptive_init(self) -> None:
+        """Switch learned zero-start state over to `adaptive_init`.
+
+        A zero-start EMA after `n` updates holds only
+        `1 - (1 - lambda)^n` of the true mean, in both `bias_estimate`
+        and `abs_bias_estimate`. Flipping the flag alone would keep that
+        shrunken bias, and, worse, start winsorising from the third
+        observation against the shrunken abs scale, clipping ordinary
+        residuals. Dividing both by that factor makes them unbiased
+        (the same correction Adam applies to its moment estimates), so
+        the state continues exactly as `adaptive_init` expects. No-op if
+        already adaptive.
+        """
+        if self.adaptive_init:
+            return
+        if self.n_updates > 0:
+            filled = 1.0 - math.pow(1.0 - self.lambda_, self.n_updates)
+            if filled > 0.0:
+                self.bias_estimate /= filled
+                self.abs_bias_estimate /= filled
+        self.adaptive_init = True
 
     # ── Diagnostics ─────────────────────────────────────────────────
 

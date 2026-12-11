@@ -238,19 +238,38 @@ def attach_dk_intervals(
     bundle: DkDtACIBundle,
     daily_forecast: list[dict[str, Any]],
 ) -> None:
-    """Mutate `daily_forecast` in place to add per-(direction, k) bands.
+    """Mutate `daily_forecast` in place to add per-(direction, k) bands
+    and the bias-corrected D(k) they are centred on.
 
     For each day entry that carries the 24-level `dk_cheap_eur_kwh` and
     `dk_peak_eur_kwh` arrays, the bundle scores all 24 indices per
-    direction and writes back per-direction band attributes:
+    direction and writes back:
 
-        dk_cheap_lower_eur_kwh[24]
+        dk_cheap_corrected_eur_kwh[24]   bias-corrected point
+        dk_peak_corrected_eur_kwh[24]
+        dk_cheap_lower_eur_kwh[24]       band around the corrected point
         dk_cheap_upper_eur_kwh[24]
         dk_peak_lower_eur_kwh[24]
         dk_peak_upper_eur_kwh[24]
 
-    During the bundle's warmup the bands collapse to the point — by
-    design (no spurious confidence before enough observations).
+    When the entry also carries the PV-aware `dk_*_pv_eur_kwh` arrays,
+    the same per-k correction (corrected minus raw) is added to them as
+    `dk_*_pv_corrected_eur_kwh`. The bias is learned on the grid D(k),
+    so on PV-aware D(k) this is a first-order transfer, not a separately
+    learned correction.
+
+    The raw `dk_*_eur_kwh` arrays are left untouched on purpose: they are
+    what `_dtaci_record_forecasts` stores and what the bias EMA learns
+    from. Overwriting them with corrected values would make each day's
+    correction stack on the last.
+
+    Up to v2.22.6 only the four band arrays were written and the
+    corrected point was dropped, so the learned bias never reached any
+    consumer, and the bands sat off-centre from the published point.
+
+    During the bundle's warmup the bands collapse to the point and the
+    bias corrector returns the raw forecast — by design (no spurious
+    correction before enough observations).
 
     Note: the bundle's internal scoring is in whatever unit the caller
     feeds it on `update()`. By convention we keep the unit consistent
@@ -263,10 +282,21 @@ def attach_dk_intervals(
         if len(cheap) < 24 or len(peak) < 24:
             continue
         bands = bundle.predict_intervals(list(cheap[:24]), list(peak[:24]))
-        day["dk_cheap_lower_eur_kwh"] = [round(v, 4) for v in bands["cheap"]["lower"]]
-        day["dk_cheap_upper_eur_kwh"] = [round(v, 4) for v in bands["cheap"]["upper"]]
-        day["dk_peak_lower_eur_kwh"] = [round(v, 4) for v in bands["peak"]["lower"]]
-        day["dk_peak_upper_eur_kwh"] = [round(v, 4) for v in bands["peak"]["upper"]]
+        raw = {"cheap": cheap, "peak": peak}
+        for direction in ("cheap", "peak"):
+            b = bands[direction]
+            day[f"dk_{direction}_corrected_eur_kwh"] = [
+                round(v, 4) for v in b["point"]]
+            day[f"dk_{direction}_lower_eur_kwh"] = [
+                round(v, 4) for v in b["lower"]]
+            day[f"dk_{direction}_upper_eur_kwh"] = [
+                round(v, 4) for v in b["upper"]]
+            pv = day.get(f"dk_{direction}_pv_eur_kwh") or []
+            if len(pv) >= 24:
+                day[f"dk_{direction}_pv_corrected_eur_kwh"] = [
+                    round(float(pv[i]) + (b["point"][i] - float(raw[direction][i])), 4)
+                    for i in range(24)
+                ]
 
 
 def update_from_actuals(

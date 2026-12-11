@@ -450,6 +450,12 @@ class DurationForecastSensor(CoordinatorEntity, SensorEntity):
                               price (EUR/kWh) with per-hour tariff
                               conversion applied.
 
+        With DtACI enabled, unpublished forecast days also carry
+        dk_cheap_corrected_eur_kwh / dk_peak_corrected_eur_kwh (the
+        bias-corrected D(k) the bands are centred on), the
+        dk_*_lower/upper_eur_kwh bands, and, with PV,
+        dk_*_pv_corrected_eur_kwh. The raw dk_*_eur_kwh stay uncorrected.
+
       forecast_days: number of forecast days
     """
 
