@@ -234,6 +234,33 @@ def save_bundle(state_path: Path, bundle: DkDtACIBundle) -> None:
     _atomic_write_json(state_path, bundle.to_dict())
 
 
+# Published attribute names, spelled out in full so they can be grepped
+# (tests/test_spp_dashboard.py checks every key a dashboard reads appears
+# quoted in the integration's source).
+_DK_KEYS: dict[str, dict[str, str]] = {
+    "cheap": {
+        "corrected": "dk_cheap_corrected_eur_kwh",
+        "lower": "dk_cheap_lower_eur_kwh",
+        "upper": "dk_cheap_upper_eur_kwh",
+        "pv": "dk_cheap_pv_eur_kwh",
+        "pv_corrected": "dk_cheap_pv_corrected_eur_kwh",
+    },
+    "peak": {
+        "corrected": "dk_peak_corrected_eur_kwh",
+        "lower": "dk_peak_lower_eur_kwh",
+        "upper": "dk_peak_upper_eur_kwh",
+        "pv": "dk_peak_pv_eur_kwh",
+        "pv_corrected": "dk_peak_pv_corrected_eur_kwh",
+    },
+}
+_PV_AWARE_DAY_KEYS: tuple[tuple[str, str], ...] = (
+    ("pv_aware_mean_eur_kwh", "pv_aware_mean_corrected_eur_kwh"),
+    ("pv_aware_p5_eur_kwh", "pv_aware_p5_corrected_eur_kwh"),
+    ("pv_aware_p95_eur_kwh", "pv_aware_p95_corrected_eur_kwh"),
+    ("pv_aware_cvar95_eur_kwh", "pv_aware_cvar95_corrected_eur_kwh"),
+)
+
+
 def attach_dk_intervals(
     bundle: DkDtACIBundle,
     daily_forecast: list[dict[str, Any]],
@@ -285,17 +312,14 @@ def attach_dk_intervals(
             continue
         bands = bundle.predict_intervals(list(cheap[:24]), list(peak[:24]))
         raw = {"cheap": cheap, "peak": peak}
-        for direction in ("cheap", "peak"):
+        for direction, keys in _DK_KEYS.items():
             b = bands[direction]
-            day[f"dk_{direction}_corrected_eur_kwh"] = [
-                round(v, 4) for v in b["point"]]
-            day[f"dk_{direction}_lower_eur_kwh"] = [
-                round(v, 4) for v in b["lower"]]
-            day[f"dk_{direction}_upper_eur_kwh"] = [
-                round(v, 4) for v in b["upper"]]
-            pv = day.get(f"dk_{direction}_pv_eur_kwh") or []
+            day[keys["corrected"]] = [round(v, 4) for v in b["point"]]
+            day[keys["lower"]] = [round(v, 4) for v in b["lower"]]
+            day[keys["upper"]] = [round(v, 4) for v in b["upper"]]
+            pv = day.get(keys["pv"]) or []
             if len(pv) >= 24:
-                day[f"dk_{direction}_pv_corrected_eur_kwh"] = [
+                day[keys["pv_corrected"]] = [
                     round(float(pv[i]) + (b["point"][i] - float(raw[direction][i])), 4)
                     for i in range(24)
                 ]
@@ -305,12 +329,10 @@ def attach_dk_intervals(
         # every statistic of the day's cost distribution alike, to first
         # order, so the fan keeps its width.
         day_shift = bands["cheap"]["point"][23] - float(cheap[23])
-        for key in ("pv_aware_mean_eur_kwh", "pv_aware_p5_eur_kwh",
-                    "pv_aware_p95_eur_kwh", "pv_aware_cvar95_eur_kwh"):
+        for key, corrected_key in _PV_AWARE_DAY_KEYS:
             val = day.get(key)
             if val is not None:
-                day[key.replace("_eur_kwh", "_corrected_eur_kwh")] = round(
-                    float(val) + day_shift, 4)
+                day[corrected_key] = round(float(val) + day_shift, 4)
 
 
 def update_from_actuals(
