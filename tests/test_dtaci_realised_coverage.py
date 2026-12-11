@@ -195,3 +195,22 @@ def test_card_labels_only_measured_coverage_realized():
         if "**Realized**" in line:
             assert "cov" in line and "is not none" in line, line
     assert 'dtaci_fi_mean_coverage") * 100' not in raw     # unguarded maths
+
+
+def test_card_says_when_the_next_update_is_due():
+    """v2.22.8: the header states the last scored day and the next one."""
+    base = _attrs(dk.DkDtACIBundle().diagnostics())
+    waiting = "\n".join(_render(m, {**base, "dtaci_min_n_updates": 0,
+                                    "dtaci_pending_dates": ["2026-12-12"],
+                                    "dtaci_next_update_date": "2026-12-12",
+                                    "dtaci_last_scored_date": None})
+                        for m in _markdowns())
+    assert "last scored day none yet" in waiting
+    assert "next update when 2026-12-12 begins" in waiting
+    idle = "\n".join(_render(m, {**base, "dtaci_min_n_updates": 3,
+                                 "dtaci_pending_dates": [],
+                                 "dtaci_next_update_date": None,
+                                 "dtaci_last_scored_date": "2026-12-14"})
+                     for m in _markdowns())
+    assert "updates so far 3" in idle and "last scored day 2026-12-14" in idle
+    assert "tomorrow's is recorded at the first update before about 13:45" in idle

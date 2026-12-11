@@ -1647,6 +1647,19 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Price verifier: save failed: %s", err)
 
+    def _dtaci_update_status(self) -> dict[str, Any]:
+        """Pending and last-scored days of the FI bundle."""
+        scored = sorted(d for z, d in self._dk_reconciled_dates if z == "fi")
+        pending = sorted(
+            d for d, zones in self._dk_forecast_history.items()
+            if "fi" in zones and ("fi", d) not in self._dk_reconciled_dates)
+        return {
+            "pending_dates": pending,
+            "next_update_date": pending[0] if pending else None,
+            "last_scored_date": scored[-1] if scored else None,
+            "scored_days": len(scored),
+        }
+
     def _dtaci_diagnostics(self) -> dict[str, Any]:
         """Per-zone diagnostics for the duration-forecast sensor.
 
@@ -1663,6 +1676,11 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             # time; instances warming up since then are expected, not a
             # fault.
             "cold_started_at": self._dtaci_cold_started_at,
+            # v2.22.8: where the daily update stands, so the card can say
+            # when the next one is due. A forecast is "pending" from the
+            # moment it is recorded (before its day's prices are published)
+            # until its day is scored, on that day's first update.
+            **self._dtaci_update_status(),
             "zones": {},
         }
         for zone, bundle in self._dtaci_bundles.items():
