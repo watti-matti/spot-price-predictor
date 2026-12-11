@@ -24,7 +24,7 @@ from typing import Any
 from .test_dtaci_ui_wiring import _PKG, _synth_dk, integration
 
 _METHODS = ("_dtaci_init_bundles", "_dtaci_record_forecasts",
-            "_dtaci_reconcile_actuals", "_dtaci_save")
+            "_dtaci_reconcile_actuals", "_dtaci_save", "_dtaci_update_status")
 
 
 def _coordinator_methods() -> dict[str, Any]:
@@ -159,3 +159,26 @@ def test_unreadable_pending_state_starts_empty(tmp_path: Path):
     path.write_text(json.dumps({"forecasts": {"2026-12-10": {"fi": {
         "cheap": [0.1] * 3, "peak": [0.2] * 3}}}}), encoding="utf-8")
     assert integration.load_pending(path) == ({}, set()), "short arrays must be dropped"
+
+
+def test_update_status_reports_pending_and_scored_days(tmp_path: Path):
+    """v2.22.8: the card says when the next update is due."""
+    rng = random.Random(3)
+    day = _day()
+    fc_cheap, fc_peak = _synth_dk(rng)
+    c = _start(tmp_path, published=set())
+    assert M["_dtaci_update_status"](c) == {
+        "pending_dates": [], "next_update_date": None,
+        "last_scored_date": None, "scored_days": 0}
+
+    M["_dtaci_record_forecasts"](c, [_entry(day, "forecast", fc_cheap, fc_peak)])
+    M["_dtaci_save"](c)
+    after = _start(tmp_path, published={day})
+    status = M["_dtaci_update_status"](after)
+    assert status["pending_dates"] == [day] and status["next_update_date"] == day
+
+    ac_cheap, ac_peak = _synth_dk(rng)
+    M["_dtaci_reconcile_actuals"](after, [_entry(day, "actual", ac_cheap, ac_peak)])
+    status = M["_dtaci_update_status"](after)
+    assert status == {"pending_dates": [], "next_update_date": None,
+                      "last_scored_date": day, "scored_days": 1}

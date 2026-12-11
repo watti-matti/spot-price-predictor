@@ -826,9 +826,13 @@ views:
                   |---|---|---|---|
                   | **Target** | **{{ ((tgt * 100) | round(0) | int) ~ " %" if tgt is not none else "–" }}** | **Realized** | **{{ ((cov * 100) | round(1)) ~ " %" if cov is not none else "– (not measured yet)" }}** |
                   | **Mean width** | **{{ ((wid * 100) | round(2)) ~ " c/kWh" if wid is not none else "–" }}** | **Warm** | **{{ state_attr(e, "dtaci_fi_warm_instances") if state_attr(e, "dtaci_fi_warm_instances") is not none else "–" }} / {{ state_attr(e, "dtaci_fi_total_instances") if state_attr(e, "dtaci_fi_total_instances") is not none else "–" }}** |
+                  {% set nxt = state_attr(e, "dtaci_next_update_date") %}
+                  {% set last = state_attr(e, "dtaci_last_scored_date") %}
+
+                  **Daily update:** {{ "updates so far " ~ (state_attr(e, "dtaci_min_n_updates") if state_attr(e, "dtaci_min_n_updates") is not none else "–") }} · last scored day {{ last or "none yet" }} · {% if nxt %}next update when {{ nxt }} begins (its forecast is recorded){% elif state_attr(e, "dtaci_pending_dates") is none %}status needs v2.22.8{% else %}no forecast recorded yet: tomorrow's is recorded at the first update before about 13:45, then scored when tomorrow begins{% endif %}.
                   {% if cov is none %}
 
-                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands; until then the charts below stay empty.</small>
+                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands; until then the grey line shows the band level DtACI is aiming for.</small>
                   {% endif %}
               - type: custom:apexcharts-card
                 header:

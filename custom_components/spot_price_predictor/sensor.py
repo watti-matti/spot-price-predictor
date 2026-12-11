@@ -571,6 +571,11 @@ class DurationForecastSensor(CoordinatorEntity, SensorEntity):
             # card distinguish "warming up because the model changed on
             # <date>" from "warming up because this is a new install".
             attrs["dtaci_cold_started_at"] = diag.get("cold_started_at")
+            # v2.22.8: where the daily update stands. A pending date's
+            # forecast is recorded; that day is scored on its first update.
+            attrs["dtaci_pending_dates"] = diag.get("pending_dates") or []
+            attrs["dtaci_next_update_date"] = diag.get("next_update_date")
+            attrs["dtaci_last_scored_date"] = diag.get("last_scored_date")
 
             # v2.1.1: human-readable warmup status string the Lovelace
             # cards can show as a badge. Examples:
