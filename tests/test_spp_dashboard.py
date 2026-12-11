@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 VIEWS = REPO / "docs" / "yaml_examples" / "spp_dashboard.yaml"
 SRC = "\n".join(
     (REPO / "custom_components" / "spot_price_predictor" / f).read_text(encoding="utf-8")
-    for f in ("coordinator.py", "sensor.py"))
+    for f in ("coordinator.py", "sensor.py", "dtaci_integration.py"))
 
 
 def _series():
@@ -53,10 +53,26 @@ def test_every_field_read_is_produced_by_the_integration():
         names |= set(re.findall(r"\bf\.(\w+)", code))
         names |= set(re.findall(r"\bt\.(\w+)", code))
         names |= set(re.findall(r"FIELD = '(\w+)'", code))
+        names |= set(re.findall(r"CORRECTED = '(\w+)'", code))
+        names |= set(re.findall(r"'(dk_\w+_eur_kwh)'", code))
         names |= set(re.findall(r"\bd\.(date)\b", code))
     assert names, "no fields found: the parser is out of date"
     missing = sorted(n for n in names if f'"{n}"' not in SRC)
     assert not missing, f"fields the integration does not produce: {missing}"
+
+
+def test_cost_charts_prefer_the_bias_corrected_curve():
+    """Every D(k) cost series reads the DtACI bias-corrected curve first and
+    falls back to the raw one, so the chart shows what is planned on."""
+    cost = [s for s in _series() if "FIELD = 'dk_" in s.get("data_generator", "")]
+    assert len(cost) == 10, "expected 5 series in each of the two cost charts"
+    for s in cost:
+        code = s["data_generator"]
+        field = re.search(r"FIELD = '(\w+)'", code)[1]
+        corrected = field.replace("_eur_kwh", "_corrected_eur_kwh")
+        assert f"CORRECTED = '{corrected}'" in code, s["name"]
+        assert "d[CORRECTED] || d[FIELD]" in code, s["name"]
+        assert "d[FIELD][" not in code, f"{s['name']} still plots the raw curve"
 
 
 def test_no_clipping_and_no_splicing():

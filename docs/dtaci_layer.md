@@ -90,7 +90,7 @@ component runtime constraint of no extra dependencies.
 | `warmup_steps`    | 168 (class) / **7** as built by `DkDtACIBundle` | `OnlineBiasCorrector` | Steps before bias correction is applied. |
 | `winsor_limit`    | 5.0     | `OnlineBiasCorrector` | Per-step residual cap (× running abs mean). |
 | `cadence_per_day` | 24 (class) / **1** as built by `DkDtACIBundle` | `OnlineBiasCorrector` | Steps per day. D(k) statistics get one observation per day. |
-| `adaptive_init`   | `False` | `OnlineBiasCorrector` | Decaying gain `α_n = max(1/n, λ)` (CMA → EMA hand-over) instead of a zero start. Off here — the D(k) bundles keep their measured behaviour; only `PerHourBiasCorrector` opts in. |
+| `adaptive_init`   | `False` (class) / **`True`** as built by `DkDtACIBundle` (`bias_adaptive_init`) and `PerHourBiasCorrector` | `OnlineBiasCorrector` | Decaying gain `α_n = max(1/n, λ)` (CMA → EMA hand-over) instead of a zero start. Up to v2.22.6 the D(k) bundles started from zero and applied only ~21 % of the learned bias at the 7-update gate; zero-start state saved then is rescaled by `1/(1−(1−λ)ⁿ)` on load (`adopt_adaptive_init`). |
 
 The defaults are suitable for hourly EUR/MWh-scale data and were used
 for all reported validation runs.
@@ -181,7 +181,7 @@ Schema (see `DtACI.to_dict`):
     "warmup_steps": 7,
     "winsor_limit": 5.0,
     "cadence_per_day": 1,
-    "adaptive_init": false,
+    "adaptive_init": true,
     "bias_estimate": -2.34,
     "abs_bias_estimate": 8.71,
     "n_updates": 4521

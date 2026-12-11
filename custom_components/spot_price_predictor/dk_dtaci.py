@@ -95,6 +95,14 @@ class DkDtACIBundle:
         is still mostly noise after only 7 daily samples, but it's a
         better-than-nothing correction and the estimate sharpens
         continuously thereafter.
+    bias_adaptive_init
+        Use the CMA -> EMA warm-up (`OnlineBiasCorrector.adaptive_init`).
+        Default True. Up to v2.22.6 the correctors started
+        from zero, so at the 7-update gate they applied only
+        1 - 0.5**(7/21) ~ 21 % of the learned bias, and ~50 % after one
+        half-life (21 days). With the decaying gain the estimate is
+        unbiased from the first update. Saved zero-start state is
+        rescaled on load (`OnlineBiasCorrector.adopt_adaptive_init`).
     min_warmup
         Each DtACI instance's `min_warmup`. v2.1.0 used 14 (a fortnight of
         daily reconciliations before opening intervals). v2.1.1 lowered to
@@ -119,6 +127,7 @@ class DkDtACIBundle:
         bias_halflife_days: float = 21.0,
         bias_warmup_steps: int = 7,
         cadence_per_day: int = 1,
+        bias_adaptive_init: bool = True,
     ) -> None:
         self.target_coverage = float(target_coverage)
         self.gammas = list(gammas)
@@ -129,6 +138,7 @@ class DkDtACIBundle:
         self.bias_halflife_days = float(bias_halflife_days)
         self.bias_warmup_steps = int(bias_warmup_steps)
         self.cadence_per_day = int(cadence_per_day)
+        self.bias_adaptive_init = bool(bias_adaptive_init)
         # Build all 24 instances.
         self.instances: dict[str, DtACI] = {}
         for direction in ("cheap", "peak"):
@@ -141,6 +151,7 @@ class DkDtACIBundle:
             halflife_days=self.bias_halflife_days,
             warmup_steps=self.bias_warmup_steps,
             cadence_per_day=self.cadence_per_day,
+            adaptive_init=self.bias_adaptive_init,
         )
         return DtACI(
             target_coverage=self.target_coverage,
@@ -303,6 +314,7 @@ class DkDtACIBundle:
             "bias_halflife_days": self.bias_halflife_days,
             "bias_warmup_steps": self.bias_warmup_steps,
             "cadence_per_day": self.cadence_per_day,
+            "bias_adaptive_init": self.bias_adaptive_init,
             "instances": {
                 key: inst.to_dict()
                 for key, inst in self.instances.items()
@@ -335,11 +347,19 @@ class DkDtACIBundle:
             bias_halflife_days=d.get("bias_halflife_days", 21.0),
             bias_warmup_steps=d.get("bias_warmup_steps", 30),
             cadence_per_day=d.get("cadence_per_day", 1),
+            # Absent in state saved up to v2.22.6: those bundles adopt
+            # the current default, and their correctors are converted
+            # below.
+            bias_adaptive_init=d.get("bias_adaptive_init", True),
         )
         for key, inst_d in d.get("instances", {}).items():
             if key in bundle.instances:
                 try:
-                    bundle.instances[key] = DtACI.from_dict(inst_d)
+                    inst = DtACI.from_dict(inst_d)
+                    bc = inst.bias_corrector
+                    if bundle.bias_adaptive_init and bc is not None:
+                        bc.adopt_adaptive_init()
+                    bundle.instances[key] = inst
                 except Exception as exc:
                     _LOGGER.warning(
                         "DkDtACIBundle: instance %s unreadable (%s); "

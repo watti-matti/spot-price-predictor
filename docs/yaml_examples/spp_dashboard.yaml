@@ -31,7 +31,11 @@
 #   sensor.spot_price_predictor_duration_forecast
 #       dtaci_* attributes (DtACI view; see the comment above that view)
 #       daily_forecast[]: date, dk_cheap_eur_kwh[24], dk_peak_eur_kwh[24],
-#                         dk_cheap_pv_eur_kwh[24]*, dk_peak_pv_eur_kwh[24]*
+#                         dk_cheap_pv_eur_kwh[24]*, dk_peak_pv_eur_kwh[24]*,
+#                         and with DtACI their *_corrected_* variants
+#       The cost charts plot the DtACI bias-corrected D(k) where it is
+#       published (forecast days whose prices are not yet out) and the
+#       raw D(k) otherwise, matching what Energy Needs Planner plans on.
 #   * present only when PV is configured. Without PV those series are
 #     simply empty and the "own price" header shows no value; delete them.
 #
@@ -480,10 +484,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_peak_eur_kwh', K = 4;
+                  const FIELD = 'dk_peak_eur_kwh', CORRECTED = 'dk_peak_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Day average (24 h)
                 yaxis_id: dk
@@ -497,10 +502,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_eur_kwh', K = 24;
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 24;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Cheapest 8 h
                 yaxis_id: dk
@@ -514,10 +520,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_eur_kwh', K = 8;
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 8;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Cheapest 4 h
                 yaxis_id: dk
@@ -531,10 +538,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_eur_kwh', K = 4;
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Cheapest 1 h
                 yaxis_id: dk
@@ -548,10 +556,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_eur_kwh', K = 1;
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 1;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               # Invisible: two points spanning the lowest and highest value of
               # BOTH cost charts (with and without PV). It is the same in both
               # charts, so both get the same y-axis scale.
@@ -568,7 +577,9 @@ views:
                 extend_to: false
                 data_generator: |
                   const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
-                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh'];
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh',
+                                  'dk_cheap_corrected_eur_kwh', 'dk_peak_corrected_eur_kwh',
+                                  'dk_cheap_pv_corrected_eur_kwh', 'dk_peak_pv_corrected_eur_kwh'];
                   const days = entity.attributes.daily_forecast || [];
                   const vals = [];
                   for (const d of days) for (const f of FIELDS)
@@ -631,10 +642,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_peak_pv_eur_kwh', K = 4;
+                  const FIELD = 'dk_peak_pv_eur_kwh', CORRECTED = 'dk_peak_pv_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Day average (24 h)
                 yaxis_id: dk
@@ -648,10 +660,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_pv_eur_kwh', K = 24;
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 24;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Cheapest 8 h
                 yaxis_id: dk
@@ -665,10 +678,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_pv_eur_kwh', K = 8;
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 8;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Cheapest 4 h
                 yaxis_id: dk
@@ -682,10 +696,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_pv_eur_kwh', K = 4;
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               - entity: sensor.spot_price_predictor_duration_forecast
                 name: Cheapest 1 h
                 yaxis_id: dk
@@ -699,10 +714,11 @@ views:
                   legend_value: false
                 extend_to: false
                 data_generator: |
-                  const FIELD = 'dk_cheap_pv_eur_kwh', K = 1;
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 1;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
                   return (entity.attributes.daily_forecast || [])
-                    .filter(d => (d[FIELD] || []).length >= K)
-                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), d[FIELD][K - 1] * 100]);
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
               # Invisible: two points spanning the lowest and highest value of
               # BOTH cost charts (with and without PV). It is the same in both
               # charts, so both get the same y-axis scale.
@@ -719,7 +735,9 @@ views:
                 extend_to: false
                 data_generator: |
                   const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
-                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh'];
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh',
+                                  'dk_cheap_corrected_eur_kwh', 'dk_peak_corrected_eur_kwh',
+                                  'dk_cheap_pv_corrected_eur_kwh', 'dk_peak_pv_corrected_eur_kwh'];
                   const days = entity.attributes.daily_forecast || [];
                   const vals = [];
                   for (const d of days) for (const f of FIELDS)

@@ -280,6 +280,106 @@ def test_legacy_state_cold_starts_uniformly_via_loader(tmp_path):
     assert set(n_updates) == {0}, "legacy load must cold-start ALL levels"
 
 
+# ── Bias warm-up: CMA -> EMA (`adaptive_init`) ────────────────────
+
+
+OnlineBiasCorrector = sys.modules[
+    "custom_components.spot_price_predictor.bias_corrector"].OnlineBiasCorrector
+
+
+def _feed_constant_bias(b: DkDtACIBundle, bias: float, days: int) -> None:
+    """Forecast reads `bias` low on every statistic, every day."""
+    rng = random.Random(3)
+    for _ in range(days):
+        a_cheap, a_peak = _synth_day(rng)
+        b.update([v - bias for v in a_cheap], [v - bias for v in a_peak],
+                 a_cheap, a_peak)
+
+
+def test_bundle_correctors_use_adaptive_init_by_default():
+    b = DkDtACIBundle()
+    assert b.bias_adaptive_init is True
+    assert all(inst.bias_corrector.adaptive_init
+               for inst in b.instances.values())
+
+
+def test_full_bias_is_applied_as_soon_as_the_corrector_warms():
+    """Up to v2.22.6 the zero-start EMA applied ~21 % of a constant bias
+    at the 7-update gate (1 - 0.5**(7/21)). It must now be ~100 %."""
+    b = DkDtACIBundle()   # bias_warmup_steps=7, halflife 21 d
+    _feed_constant_bias(b, bias=20.0, days=b.bias_warmup_steps)
+    for inst in b.instances.values():
+        bc = inst.bias_corrector
+        assert bc.warm
+        assert bc.bias_estimate == pytest.approx(20.0, abs=1e-6)
+        assert bc.correct(100.0) == pytest.approx(120.0, abs=1e-6)
+
+
+def test_zero_start_state_is_rescaled_when_adopting_adaptive_init():
+    bc = OnlineBiasCorrector(halflife_days=21.0, warmup_steps=7,
+                             cadence_per_day=1, adaptive_init=False)
+    for _ in range(10):
+        bc.update(100.0, 120.0)          # residual +20 every day
+    filled = 1.0 - (1.0 - bc.lambda_) ** 10
+    assert bc.bias_estimate == pytest.approx(20.0 * filled)   # shrunken
+
+    bc.adopt_adaptive_init()
+
+    assert bc.adaptive_init is True
+    assert bc.bias_estimate == pytest.approx(20.0)
+    assert bc.abs_bias_estimate == pytest.approx(20.0)
+    assert bc.n_updates == 10
+    # A further ordinary residual is not clipped against a shrunken scale
+    bc.update(100.0, 120.0)
+    assert bc.bias_estimate == pytest.approx(20.0)
+
+
+def test_adopt_adaptive_init_is_a_no_op_when_already_adaptive_or_empty():
+    bc = OnlineBiasCorrector(cadence_per_day=1, adaptive_init=True)
+    bc.update(0.0, 5.0)
+    before = bc.to_dict()
+    bc.adopt_adaptive_init()
+    assert bc.to_dict() == before
+
+    empty = OnlineBiasCorrector(cadence_per_day=1)
+    empty.adopt_adaptive_init()
+    assert empty.adaptive_init and empty.bias_estimate == 0.0
+
+
+def test_state_saved_before_adaptive_init_is_converted_on_load():
+    """A bundle saved by v2.22.6 has no `bias_adaptive_init` key and
+    zero-start correctors. Loading must keep the learned history (no
+    cold start) and lift it to the unbiased estimate."""
+    old = DkDtACIBundle(bias_adaptive_init=False)
+    _feed_constant_bias(old, bias=20.0, days=10)
+    d = old.to_dict()
+    del d["bias_adaptive_init"]
+    shrunk = d["instances"]["peak_1"]["bias_corrector"]["bias_estimate"]
+    assert shrunk < 0.5 * 20.0
+
+    loaded = DkDtACIBundle.from_dict(d)
+
+    assert loaded.bias_adaptive_init is True
+    bc = loaded.instances["peak_1"].bias_corrector
+    assert bc.adaptive_init is True
+    assert bc.n_updates == 10
+    assert bc.bias_estimate == pytest.approx(20.0, abs=1e-6)
+    # ...and the converted state round-trips as adaptive
+    again = DkDtACIBundle.from_dict(loaded.to_dict())
+    assert again.instances["peak_1"].bias_corrector.bias_estimate == (
+        pytest.approx(20.0, abs=1e-6))
+
+
+def test_explicit_opt_out_survives_a_round_trip():
+    b = DkDtACIBundle(bias_adaptive_init=False)
+    _feed_constant_bias(b, bias=20.0, days=10)
+    back = DkDtACIBundle.from_dict(b.to_dict())
+    assert back.bias_adaptive_init is False
+    bc = back.instances["cheap_1"].bias_corrector
+    assert bc.adaptive_init is False
+    assert bc.bias_estimate < 0.5 * 20.0
+
+
 # ── Bias correction realised on biased data ───────────────────────
 
 

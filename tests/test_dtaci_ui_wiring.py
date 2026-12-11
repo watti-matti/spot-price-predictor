@@ -91,6 +91,150 @@ def test_attach_dk_intervals_writes_four_fields_when_warm():
         assert d["dk_cheap_upper_eur_kwh"][k] >= f_c[k] - 1e-9
 
 
+def _biased_bundle(bias: float, days: int = 40) -> DkDtACIBundle:
+    """A warm bundle whose forecasts read `bias` low every day."""
+    rng = random.Random(11)
+    bundle = DkDtACIBundle(min_warmup=10, bias_warmup_steps=5)
+    for _ in range(days):
+        a_c, a_p = _synth_dk(rng)
+        f_c = [v - bias + rng.gauss(0, 0.002) for v in a_c]
+        f_p = [v - bias + rng.gauss(0, 0.002) for v in a_p]
+        bundle.update(f_c, f_p, a_c, a_p)
+    return bundle
+
+
+def test_attach_dk_intervals_publishes_the_bias_corrected_point():
+    """The learned bias must reach consumers. Up to v2.22.6 the corrected
+    point was computed and then dropped, so a model reading 2 c/kWh low
+    every day was published 2 c/kWh low forever."""
+    bias = 0.02
+    bundle = _biased_bundle(bias)
+    f_c, f_p = _synth_dk(random.Random(5))
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": list(f_c), "dk_peak_eur_kwh": list(f_p)}]
+
+    integration.attach_dk_intervals(bundle, daily)
+    d = daily[0]
+
+    for direction, raw in (("cheap", f_c), ("peak", f_p)):
+        corrected = d[f"dk_{direction}_corrected_eur_kwh"]
+        assert len(corrected) == 24
+        for k in range(24):
+            learned = bundle.instances[
+                f"{direction}_{k + 1}"].bias_corrector.bias_estimate
+            # The shift is exactly what the instance learned...
+            assert corrected[k] - raw[k] == pytest.approx(learned, abs=2e-4)
+            # ...and, with the CMA -> EMA warm-up, is the full bias. (Up
+            # to v2.22.6 a zero-start EMA held ~73 % of it at 40 days.)
+            assert learned == pytest.approx(bias, abs=0.002)
+
+
+def test_attach_dk_intervals_leaves_the_raw_forecast_untouched():
+    """The raw arrays are what `_dtaci_record_forecasts` stores and the
+    bias EMA learns from; overwriting them would stack corrections."""
+    bundle = _biased_bundle(0.02)
+    f_c, f_p = _synth_dk(random.Random(5))
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": list(f_c), "dk_peak_eur_kwh": list(f_p)}]
+
+    integration.attach_dk_intervals(bundle, daily)
+
+    assert daily[0]["dk_cheap_eur_kwh"] == f_c
+    assert daily[0]["dk_peak_eur_kwh"] == f_p
+
+
+def test_bands_are_centred_on_the_corrected_point():
+    bundle = _biased_bundle(0.02)
+    f_c, f_p = _synth_dk(random.Random(5))
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p}]
+
+    integration.attach_dk_intervals(bundle, daily)
+    d = daily[0]
+
+    for direction in ("cheap", "peak"):
+        lo = d[f"dk_{direction}_lower_eur_kwh"]
+        pt = d[f"dk_{direction}_corrected_eur_kwh"]
+        hi = d[f"dk_{direction}_upper_eur_kwh"]
+        for k in range(24):
+            assert lo[k] <= pt[k] <= hi[k]
+            # symmetric to rounding
+            assert (pt[k] - lo[k]) == pytest.approx(hi[k] - pt[k], abs=2e-4)
+
+
+def test_pv_aware_dk_gets_the_same_per_k_correction():
+    bundle = _biased_bundle(0.02)
+    f_c, f_p = _synth_dk(random.Random(5))
+    pv_c = [v - 0.03 for v in f_c]
+    pv_p = [v - 0.01 for v in f_p]
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p,
+              "dk_cheap_pv_eur_kwh": list(pv_c),
+              "dk_peak_pv_eur_kwh": list(pv_p)}]
+
+    integration.attach_dk_intervals(bundle, daily)
+    d = daily[0]
+
+    for direction, raw, pv in (("cheap", f_c, pv_c), ("peak", f_p, pv_p)):
+        corrected = d[f"dk_{direction}_corrected_eur_kwh"]
+        pv_corr = d[f"dk_{direction}_pv_corrected_eur_kwh"]
+        assert d[f"dk_{direction}_pv_eur_kwh"] == pv
+        for k in range(24):
+            assert pv_corr[k] == pytest.approx(
+                pv[k] + (corrected[k] - raw[k]), abs=2e-4)
+
+
+def test_pv_aware_day_statistics_get_the_whole_day_correction():
+    bundle = _biased_bundle(0.02)
+    f_c, f_p = _synth_dk(random.Random(5))
+    published = {
+        "pv_aware_mean_eur_kwh": 0.081,
+        "pv_aware_p5_eur_kwh": 0.052,
+        "pv_aware_p95_eur_kwh": 0.118,
+        "pv_aware_cvar95_eur_kwh": 0.142,
+    }
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p, **published}]
+
+    integration.attach_dk_intervals(bundle, daily)
+    d = daily[0]
+
+    shift = d["dk_cheap_corrected_eur_kwh"][23] - f_c[23]
+    assert shift == pytest.approx(0.02, abs=0.002)
+    for key, val in published.items():
+        corrected = key.replace("_eur_kwh", "_corrected_eur_kwh")
+        assert d[corrected] == pytest.approx(val + shift, abs=2e-4), key
+        assert d[key] == val, f"{key} must stay as published"
+    # a level shift: the p5-p95 fan keeps its width
+    assert (d["pv_aware_p95_corrected_eur_kwh"]
+            - d["pv_aware_p5_corrected_eur_kwh"]) == pytest.approx(
+        0.118 - 0.052, abs=2e-4)
+
+
+def test_no_pv_corrected_key_without_pv_arrays():
+    bundle = _biased_bundle(0.02)
+    f_c, f_p = _synth_dk(random.Random(5))
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p}]
+    integration.attach_dk_intervals(bundle, daily)
+    assert "dk_cheap_pv_corrected_eur_kwh" not in daily[0]
+    assert "dk_peak_pv_corrected_eur_kwh" not in daily[0]
+    for stat in ("mean", "p5", "p95", "cvar95"):
+        assert f"pv_aware_{stat}_corrected_eur_kwh" not in daily[0]
+
+
+def test_cold_bundle_publishes_the_raw_forecast_as_corrected():
+    """During bias warm-up `correct()` is the identity, so the corrected
+    key equals the raw forecast — consumers can read it unconditionally."""
+    bundle = DkDtACIBundle()
+    f_c, f_p = _synth_dk(random.Random(5))
+    daily = [{"date": "2026-04-29", "source": "forecast",
+              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p}]
+    integration.attach_dk_intervals(bundle, daily)
+    assert daily[0]["dk_cheap_corrected_eur_kwh"] == [round(v, 4) for v in f_c]
+    assert daily[0]["dk_peak_corrected_eur_kwh"] == [round(v, 4) for v in f_p]
+
+
 def test_attach_dk_intervals_skips_entry_with_short_arrays():
     """Defensive: entries missing the new schema shouldn't crash."""
     bundle = DkDtACIBundle()

@@ -351,7 +351,10 @@ Each entry in `daily_forecast[]` (up to 7):
 | `grid_cost_eur_kwh` | float | Deterministic no-PV daily cost (consumption-weighted consumer price). The with-vs-without-PV baseline. Present only when PV is enabled. |
 | `pv_aware_self_consumed_kwh`, `pv_aware_exported_kwh` | float | Expected PV self-consumed / exported this day, mean across scenarios. Present only when PV is enabled. |
 | `pv_aware_data_provenance` | string | `"synthetic_cold_start"` / `"ema_blended"` / `"ema_warm"` / `"coordinator_baseload"` — confidence flag for the consumption profile underlying the CVaR. |
-| `dk_cheap_lower_eur_kwh`, `dk_cheap_upper_eur_kwh`, `dk_peak_lower_eur_kwh`, `dk_peak_upper_eur_kwh` | float[24] | DtACI bands. Present only when DtACI is enabled and instances are warm. |
+| `dk_cheap_lower_eur_kwh`, `dk_cheap_upper_eur_kwh`, `dk_peak_lower_eur_kwh`, `dk_peak_upper_eur_kwh` | float[24] | DtACI bands around the corrected point below. Present on unpublished forecast days when DtACI is enabled; collapse to the point until the instance is warm. |
+| `dk_cheap_corrected_eur_kwh`, `dk_peak_corrected_eur_kwh` | float[24] | DtACI bias-corrected D(k): the raw curve plus each (direction, k) instance's learned bias. Equal to the raw curve while the corrector warms. Same presence as the bands. The raw `dk_*_eur_kwh` stay uncorrected because the bias is learned from them. |
+| `dk_cheap_pv_corrected_eur_kwh`, `dk_peak_pv_corrected_eur_kwh` | float[24] | The PV-aware curves plus the same per-k correction (first-order transfer: the bias is learned on the grid curve). With PV and DtACI. |
+| `pv_aware_mean_corrected_eur_kwh`, `pv_aware_p5_corrected_eur_kwh`, `pv_aware_p95_corrected_eur_kwh`, `pv_aware_cvar95_corrected_eur_kwh` | float | The PV-aware day statistics plus the correction of the whole-day mean D(24) (`dk_cheap_corrected[23] − dk_cheap[23]`). A level shift, so the fan keeps its width. With PV and DtACI. |
 
 ### Effective wind speed sensor
 `sensor.spot_price_predictor_effective_wind_speed` surfaces the model's internal capacity-weighted wind input so downstream consumers don't re-fetch Open-Meteo. **This is `wind_speed_120m` (turbine hub height) weighted across the Finnish wind regions — a price-model feature, NOT local surface wind.**
