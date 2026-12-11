@@ -454,8 +454,8 @@ class DurationForecastSensor(CoordinatorEntity, SensorEntity):
         dk_cheap_corrected_eur_kwh / dk_peak_corrected_eur_kwh (the
         bias-corrected D(k) the bands are centred on), the
         dk_*_lower/upper_eur_kwh bands, and, with PV,
-        dk_*_pv_corrected_eur_kwh and pv_aware_{mean,cvar95}_corrected_
-        eur_kwh. The raw dk_*_eur_kwh and pv_aware_* stay uncorrected.
+        dk_*_pv_corrected_eur_kwh and pv_aware_{mean,p5,p95,cvar95}_
+        corrected_eur_kwh. The raw dk_*_eur_kwh and pv_aware_* stay uncorrected.
 
       forecast_days: number of forecast days
     """

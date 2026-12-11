@@ -256,10 +256,9 @@ def attach_dk_intervals(
     the same per-k correction (corrected minus raw) is added to them as
     `dk_*_pv_corrected_eur_kwh`. The bias is learned on the grid D(k),
     so on PV-aware D(k) this is a first-order transfer, not a separately
-    learned correction. Likewise `pv_aware_mean_eur_kwh` and
-    `pv_aware_cvar95_eur_kwh`, when present, get
-    `pv_aware_{mean,cvar95}_corrected_eur_kwh`: the value plus the
-    correction of the whole-day mean D(24).
+    learned correction. Likewise `pv_aware_{mean,p5,p95,cvar95}_eur_kwh`,
+    when present, get `pv_aware_{mean,p5,p95,cvar95}_corrected_eur_kwh`:
+    the value plus the correction of the whole-day mean D(24).
 
     The raw `dk_*_eur_kwh` arrays are left untouched on purpose: they are
     what `_dtaci_record_forecasts` stores and what the bias EMA learns
@@ -300,12 +299,14 @@ def attach_dk_intervals(
                     round(float(pv[i]) + (b["point"][i] - float(raw[direction][i])), 4)
                     for i in range(24)
                 ]
-        # The PV-aware mean and CVaR95 are per-kWh costs of the whole
-        # day, so they take the correction learned on the whole-day mean:
-        # the k=24 statistic (index 23). A price level shift moves a mean
-        # and a tail expectation of the day's cost alike, to first order.
+        # The PV-aware mean, quantiles and CVaR95 are per-kWh costs of the
+        # whole day, so they take the correction learned on the whole-day
+        # mean: the k=24 statistic (index 23). A price level shift moves
+        # every statistic of the day's cost distribution alike, to first
+        # order, so the fan keeps its width.
         day_shift = bands["cheap"]["point"][23] - float(cheap[23])
-        for key in ("pv_aware_mean_eur_kwh", "pv_aware_cvar95_eur_kwh"):
+        for key in ("pv_aware_mean_eur_kwh", "pv_aware_p5_eur_kwh",
+                    "pv_aware_p95_eur_kwh", "pv_aware_cvar95_eur_kwh"):
             val = day.get(key)
             if val is not None:
                 day[key.replace("_eur_kwh", "_corrected_eur_kwh")] = round(

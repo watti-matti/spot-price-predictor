@@ -184,26 +184,31 @@ def test_pv_aware_dk_gets_the_same_per_k_correction():
                 pv[k] + (corrected[k] - raw[k]), abs=2e-4)
 
 
-def test_pv_aware_mean_and_cvar95_get_the_whole_day_correction():
+def test_pv_aware_day_statistics_get_the_whole_day_correction():
     bundle = _biased_bundle(0.02)
     f_c, f_p = _synth_dk(random.Random(5))
+    published = {
+        "pv_aware_mean_eur_kwh": 0.081,
+        "pv_aware_p5_eur_kwh": 0.052,
+        "pv_aware_p95_eur_kwh": 0.118,
+        "pv_aware_cvar95_eur_kwh": 0.142,
+    }
     daily = [{"date": "2026-04-29", "source": "forecast",
-              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p,
-              "pv_aware_mean_eur_kwh": 0.081,
-              "pv_aware_cvar95_eur_kwh": 0.142}]
+              "dk_cheap_eur_kwh": f_c, "dk_peak_eur_kwh": f_p, **published}]
 
     integration.attach_dk_intervals(bundle, daily)
     d = daily[0]
 
     shift = d["dk_cheap_corrected_eur_kwh"][23] - f_c[23]
     assert shift == pytest.approx(0.02, abs=0.002)
-    assert d["pv_aware_mean_corrected_eur_kwh"] == pytest.approx(
-        0.081 + shift, abs=2e-4)
-    assert d["pv_aware_cvar95_corrected_eur_kwh"] == pytest.approx(
-        0.142 + shift, abs=2e-4)
-    # the raw values stay as published
-    assert d["pv_aware_mean_eur_kwh"] == 0.081
-    assert d["pv_aware_cvar95_eur_kwh"] == 0.142
+    for key, val in published.items():
+        corrected = key.replace("_eur_kwh", "_corrected_eur_kwh")
+        assert d[corrected] == pytest.approx(val + shift, abs=2e-4), key
+        assert d[key] == val, f"{key} must stay as published"
+    # a level shift: the p5-p95 fan keeps its width
+    assert (d["pv_aware_p95_corrected_eur_kwh"]
+            - d["pv_aware_p5_corrected_eur_kwh"]) == pytest.approx(
+        0.118 - 0.052, abs=2e-4)
 
 
 def test_no_pv_corrected_key_without_pv_arrays():
@@ -214,8 +219,8 @@ def test_no_pv_corrected_key_without_pv_arrays():
     integration.attach_dk_intervals(bundle, daily)
     assert "dk_cheap_pv_corrected_eur_kwh" not in daily[0]
     assert "dk_peak_pv_corrected_eur_kwh" not in daily[0]
-    assert "pv_aware_mean_corrected_eur_kwh" not in daily[0]
-    assert "pv_aware_cvar95_corrected_eur_kwh" not in daily[0]
+    for stat in ("mean", "p5", "p95", "cvar95"):
+        assert f"pv_aware_{stat}_corrected_eur_kwh" not in daily[0]
 
 
 def test_cold_bundle_publishes_the_raw_forecast_as_corrected():
