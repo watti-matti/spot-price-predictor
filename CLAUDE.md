@@ -28,8 +28,8 @@ generations differ:
 
 | checkout | ships |
 |---|---|
-| local main checkout | v2.22.6 — pulled 2026-12-10; pull again after each release, it does not follow `origin/main` by itself |
-| this worktree | v2.22.6: v2.21.0 neighbour wind + v2.22.0 SE1 term in shadow mode, fed the whole origin day's weather since v2.22.2; v2.22.3–v2.22.4 changed only calibration reporting (measured DtACI and fan coverage), v2.22.5 keeps DtACI's pending D(k) forecasts across restarts and v2.22.6 the last 24 h of forecast rows, none of them the model artifacts (all released) |
+| local main checkout | v2.22.7 — pulled 2026-12-11; pull again after each release, it does not follow `origin/main` by itself |
+| this worktree | v2.22.7: v2.21.0 neighbour wind + v2.22.0 SE1 term in shadow mode, fed the whole origin day's weather since v2.22.2; v2.22.3–v2.22.4 changed only calibration reporting (measured DtACI and fan coverage), v2.22.5 keeps DtACI's pending D(k) forecasts across restarts, v2.22.6 the last 24 h of forecast rows, and v2.22.7 publishes DtACI's bias-corrected D(k) (`*_corrected_*` keys) with the D(k) bias correctors on the CMA → EMA warm-up, none of them the model artifacts (all released) |
 
 Several study numbers differ *only* because of this. **Always state
 which generation a figure came from**, and pair every artifact with its
