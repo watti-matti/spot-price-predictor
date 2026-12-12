@@ -182,3 +182,45 @@ def test_old_calibrator_state_is_discarded_once():
     assert mod.SCHEMA_VERSION == 2
     old = mod.PriceForecastVerifier.from_dict({"schema_version": 1, "n": {"1": 9}})
     assert old.n == {}
+
+
+def _counts_at(now_local, published_cet_days):
+    """Rows and known rows per Finnish date for a 170 h forecast from
+    `now_local`, with whole CET delivery days published."""
+    from zoneinfo import ZoneInfo
+    hel, cet = ZoneInfo("Europe/Helsinki"), ZoneInfo("Europe/Paris")
+    start = now_local.replace(minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    rows, known = {}, {}
+    for h in range(170):
+        ts = start + timedelta(hours=h)
+        d = ts.astimezone(hel).strftime("%Y-%m-%d")
+        rows[d] = rows.get(d, 0) + 1
+        if ts.astimezone(cet).strftime("%Y-%m-%d") in published_cet_days:
+            known[d] = known.get(d, 0) + 1
+    return rows, known
+
+
+def test_a_finnish_day_is_published_only_when_all_its_hours_are():
+    """v2.22.9: the 00-01 hour of a Finnish day comes with the PREVIOUS CET
+    delivery day. Flagging a date on any known hour marked the day after
+    tomorrow as published every afternoon, so DtACI stopped recording it a
+    day early."""
+    from zoneinfo import ZoneInfo
+    hel = ZoneInfo("Europe/Helsinki")
+    # 12-11 15:00 local: CET days up to 12-12 are published.
+    rows, known = _counts_at(datetime(2026, 12, 11, 15, tzinfo=hel),
+                             {"2026-12-11", "2026-12-12"})
+    assert known["2026-12-13"] == 1                     # the leaked hour
+    pub = kp.fully_published_dates(rows, known)
+    assert pub == {"2026-12-11", "2026-12-12"}
+    # 12-11 09:00 local, before the gate: tomorrow is still a forecast.
+    rows, known = _counts_at(datetime(2026, 12, 11, 9, tzinfo=hel),
+                             {"2026-12-10", "2026-12-11"})
+    assert known["2026-12-12"] == 1
+    assert kp.fully_published_dates(rows, known) == {"2026-12-11"}
+    assert kp.fully_published_dates({}, {}) == set()
+
+
+def test_coordinator_flags_only_fully_published_dates():
+    assert "_kp.fully_published_dates(rows_by_date, known_by_date)" in COORD
+    assert "published_dates.add(" not in COORD
