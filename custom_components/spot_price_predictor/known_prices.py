@@ -7,9 +7,11 @@ separate fields, so the two can be compared hour by hour. Neither is ever
 blended into the other.
 
 The same boundary decides what the calibrators may learn from: a day's
-forecast is recorded for DtACI and the per-lead-time verifier only while
-none of that day's prices are published, so they calibrate real day-ahead
-errors rather than forecasts made after the answer was known.
+forecast is recorded for DtACI and the per-lead-time verifier only until
+all of that day's prices are published, so they calibrate real day-ahead
+errors rather than forecasts made after the answer was known. (A Finnish
+day's 00-01 hour belongs to the previous CET delivery day and is published
+a day earlier; see `fully_published_dates`.)
 
 Pure module, no Home Assistant imports.
 """
@@ -62,6 +64,20 @@ def known_until(published: dict[str, float]) -> datetime | None:
     if not published:
         return None
     return datetime.strptime(max(published), "%Y-%m-%dT%H:00").replace(tzinfo=timezone.utc)
+
+
+def fully_published_dates(rows_by_date: dict[str, int],
+                          known_by_date: dict[str, int]) -> set[str]:
+    """Local dates whose forecast rows are ALL published (v2.22.9).
+
+    A day-ahead delivery day runs 00-24 CET, which is 01-01 in Finland, so
+    a Finnish date's first hour is published a day before its other 23.
+    Counting a date as published on any known hour therefore flagged the
+    day after tomorrow as published every afternoon, so DtACI and the
+    per-lead verifier stopped recording each day's forecast a day early.
+    """
+    return {d for d, n in rows_by_date.items()
+            if n > 0 and known_by_date.get(d, 0) >= n}
 
 
 # ── The issued forecast, kept beside the published price ───────────

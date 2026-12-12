@@ -2375,7 +2375,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # so model errors stay visible next to the real price.
         by_date_consumer: dict[str, list[float]] = {}
         shown = np.array(pipeline_mean, dtype=float)   # published where known
-        published_dates: set[str] = set()
+        rows_by_date: dict[str, int] = {}
+        known_by_date: dict[str, int] = {}
         issued_at = datetime.now(timezone.utc).isoformat(timespec="minutes")
         for i, f in enumerate(forecast):
             known = None
@@ -2467,14 +2468,22 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                     day_consumer = pub_consumer
                 except Exception:
                     pass
-                if local_date is not None:
-                    published_dates.add(local_date)
+            if local_date is not None:
+                rows_by_date[local_date] = rows_by_date.get(local_date, 0) + 1
+                if known is not None:
+                    known_by_date[local_date] = known_by_date.get(local_date, 0) + 1
             # Day-level D(k) and the CVaR use the published price where it
             # exists: they drive decisions, and the day says so in
             # `prices_published`. The hourly forecast fields stay forecasts.
             if local_date is not None and day_consumer is not None:
                 by_date_consumer.setdefault(local_date, []).append(float(day_consumer))
 
+        # v2.22.9: a local date is published only when EVERY one of its rows
+        # is. Day-ahead delivery days run in CET, so a Finnish day's first
+        # hour (00-01 local) arrives with the previous day's prices. Marking
+        # a date on any known hour flagged D+1 as published on D-1
+        # afternoon, a day too early, and DtACI stopped recording it then.
+        published_dates = _kp.fully_published_dates(rows_by_date, known_by_date)
         self._published_local_dates = published_dates
         # Spot 24-level D(k) from the shown series: published prices where
         # known, the model forecast elsewhere.
