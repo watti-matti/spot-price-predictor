@@ -81,6 +81,11 @@ def _stub_ha_and_load_sensor():
     src = src.replace("from .const import", "from _spp_const import")
     src = src.replace("from .coordinator import",
                        "from _spp_coordinator import")
+    # the real DtACI helper, loaded by the DtACI tests' own loader
+    from .test_dtaci_ui_wiring import integration
+    sys.modules["_spp_dtaci_integration"] = integration
+    src = src.replace("from .dtaci_integration import",
+                      "from _spp_dtaci_integration import")
     sensor_mod = type(sys)("_spp_sensor")
     exec(compile(src, str(_PKG / "sensor.py"), "exec"), sensor_mod.__dict__)
     sys.modules["_spp_sensor"] = sensor_mod
@@ -295,3 +300,27 @@ def test_wind_sensor_registered_in_setup(sensor_module):
     import inspect
     src = inspect.getsource(sensor_module.async_setup_entry)
     assert "EffectiveWindSpeedSensor(coordinator, entry)" in src
+
+
+def test_duration_sensor_reports_dtaci_warmup(sensor_module):
+    """v2.22.10: the state seen live after the first scored day."""
+    from .test_dtaci_ui_wiring import DkDtACIBundle
+    bundle = DkDtACIBundle()
+    bundle.update([0.10] * 24, [0.12] * 24, [0.11] * 24, [0.14] * 24)
+    coordinator = SimpleNamespace(data={
+        "duration_forecast": [{"date": "2026-12-13", "source": "actual",
+                               "dk_cheap_eur_kwh": [0.11] * 24,
+                               "dk_peak_eur_kwh": [0.14] * 24}],
+        "dtaci_diagnostics": {
+            "target_coverage": 0.9, "cold_started_at": None,
+            "pending_dates": ["2026-12-14"], "next_update_date": "2026-12-14",
+            "last_scored_date": "2026-12-13", "scored_days": 1,
+            "zones": {"fi": bundle.diagnostics()}}})
+    entry = SimpleNamespace(entry_id="x", data={}, title="SPP")
+    cls = next(c for n, c in vars(sensor_module).items()
+               if isinstance(c, type) and "Duration" in n)
+    attrs = cls(coordinator, entry).extra_state_attributes
+    assert attrs["dtaci_min_n_updates"] == 1
+    assert attrs["dtaci_warmup_status"].startswith("cold start (0/48 warm; ")
+    assert attrs["dtaci_fi_mean_coverage"] is None
+    assert attrs["dtaci_coverage_expected_date"] == "2026-12-24"

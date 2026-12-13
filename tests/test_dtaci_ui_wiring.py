@@ -487,3 +487,52 @@ def test_corrupt_fingerprint_sidecar_forces_a_cold_start(tmp_path: Path):
     assert integration.discard_bundles_if_model_changed(
         state_dir, "model-abc") is not None
     assert not path.exists()
+
+
+def test_warmup_status_counts_real_warm_statistics_and_predicts_coverage():
+    """v2.22.10: after one scored day the half-widths are non-zero but no
+    band is published, so the status must say 0/48 warm. The predicted
+    coverage date must hold still and be the day coverage appears."""
+    from datetime import date, timedelta
+    rng = random.Random(7)
+    bundle, day = DkDtACIBundle(), date(2026, 12, 13)
+
+    def summary(last, nxt):
+        return integration.warmup_summary({
+            "last_scored_date": last and last.isoformat(),
+            "next_update_date": nxt and nxt.isoformat(),
+            "zones": {"fi": bundle.diagnostics()}})
+
+    fresh = summary(None, None)
+    assert fresh["min_n_updates"] == 0 and fresh["coverage_expected_date"] is None
+    assert summary(None, day)["coverage_expected_date"] == "2026-12-24"
+    for n in range(1, 13):
+        f, a = _synth_dk(rng), _synth_dk(rng)
+        bundle.update(f[0], f[1], a[0], a[1])
+        today = day + timedelta(days=n - 1)
+        s = summary(today, today + timedelta(days=1))
+        published = bundle.predict_intervals(*f)["cheap"]
+        has_band = published["upper"][0] > published["lower"][0]
+        assert s["min_n_updates"] == n
+        assert ("48/48 warm" in s["status"]) == has_band == (n >= 5), (n, s)
+        measured = bundle.diagnostics()["mean_coverage"] is not None
+        assert measured == (today >= date(2026, 12, 24))
+        assert s["coverage_expected_date"] == (None if measured else "2026-12-24")
+        # without a recorded forecast, count from the last scored day
+        assert summary(today, None)["coverage_expected_date"] == s["coverage_expected_date"]
+        if n == 1:
+            assert s["status"] == ("cold start (0/48 warm; scored days still needed: "
+                                   "4 for the first band, 6 for bias correction)")
+    assert s["status"] == "ready (48/48 warm)"
+    assert integration.warmup_summary({})["status"] == "no data"
+    # A day that cannot be scored moves the date.
+    late = DkDtACIBundle()
+    assert integration.warmup_summary({
+        "next_update_date": "2026-12-15",
+        "zones": {"fi": late.diagnostics()}})["coverage_expected_date"] == "2026-12-26"
+
+
+def test_sensor_uses_the_warmup_summary():
+    src = (_PKG / "sensor.py").read_text(encoding="utf-8")
+    assert "warmup_summary(diag)" in src
+    assert "half_width" not in src

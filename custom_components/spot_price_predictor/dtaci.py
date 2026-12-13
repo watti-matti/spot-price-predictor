@@ -79,6 +79,10 @@ log2(15) ≈ 3.91 bits of resolution — useful for surfacing
 """
 
 
+#: Warm days needed before a realised coverage is reported.
+COVERAGE_MIN_DAYS = 7
+
+
 def _empirical_quantile(values: list[float], level: float) -> float:
     """Linear-interpolation empirical quantile.
 
@@ -329,7 +333,7 @@ class DtACI:
         """Current target coverage = 1 - effective_alpha."""
         return 1.0 - self._combined_alpha()
 
-    def realised_coverage(self, min_n: int = 7) -> float | None:
+    def realised_coverage(self, min_n: int = COVERAGE_MIN_DAYS) -> float | None:
         """Share of recent warm observations that fell inside the band.
 
         None until at least `min_n` outcomes are recorded: a coverage

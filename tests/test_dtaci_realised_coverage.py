@@ -214,3 +214,13 @@ def test_card_says_when_the_next_update_is_due():
                      for m in _markdowns())
     assert "updates so far 3" in idle and "last scored day 2026-12-14" in idle
     assert "tomorrow's is recorded at the first update before about 13:45" in idle
+
+
+def test_card_says_when_coverage_can_first_appear():
+    """v2.22.10; a release without the attribute just omits the date."""
+    base = _attrs(dk.DkDtACIBundle().diagnostics())
+    dated = "\n".join(_render(m, {**base, "dtaci_coverage_expected_date": "2026-12-24"})
+                      for m in _markdowns())
+    assert "7 days with live bands: 2026-12-24 at the earliest; until then" in dated
+    plain = "\n".join(_render(m, base) for m in _markdowns())
+    assert "7 days with live bands; until then" in plain
