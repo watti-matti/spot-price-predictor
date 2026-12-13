@@ -789,6 +789,8 @@ views:
   #   dtaci_fi_mean_width_eur_kwh
   #   dtaci_fi_warm_instances    n_updates >= min_warmup
   #   dtaci_fi_total_instances   48   (24 cheap + 24 peak — schema since v2.5.1)
+  #   dtaci_coverage_expected_date  earliest day a realised coverage can
+  #                              appear if no day is missed (v2.22.10)
   #   dtaci_cold_started_at      ISO timestamp of the last model-change reset,
   #                              or None if the bundles were never invalidated
   #
@@ -832,7 +834,7 @@ views:
                   **Daily update:** {{ "updates so far " ~ (state_attr(e, "dtaci_min_n_updates") if state_attr(e, "dtaci_min_n_updates") is not none else "–") }} · last scored day {{ last or "none yet" }} · {% if nxt %}next update when {{ nxt }} begins (its forecast is recorded){% elif state_attr(e, "dtaci_pending_dates") is none %}status needs v2.22.8{% else %}no forecast recorded yet: tomorrow's is recorded at the first update before about 13:45, then scored when tomorrow begins{% endif %}.
                   {% if cov is none %}
 
-                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands; until then the grey line shows the band level DtACI is aiming for.</small>
+                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands{% set exp = state_attr(e, "dtaci_coverage_expected_date") %}{% if exp %}: {{ exp }} at the earliest{% endif %}; until then the grey line shows the band level DtACI is aiming for.</small>
                   {% endif %}
               - type: custom:apexcharts-card
                 header:

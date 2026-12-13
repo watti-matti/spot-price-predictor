@@ -48,7 +48,7 @@ import logging
 from typing import Any
 
 from .bias_corrector import OnlineBiasCorrector
-from .dtaci import DEFAULT_GAMMAS, DtACI
+from .dtaci import COVERAGE_MIN_DAYS, DEFAULT_GAMMAS, DtACI
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -286,6 +286,10 @@ class DkDtACIBundle:
         n = len(levels) or 1
         return {
             "target_coverage": self.target_coverage,
+            # v2.22.10: the thresholds, so the status text need not guess them
+            "min_warmup": self.min_warmup,
+            "bias_warmup_steps": self.bias_warmup_steps,
+            "coverage_min_days": COVERAGE_MIN_DAYS,
             "n_warm_instances": n_warm_instances,
             "n_total_instances": len(self.instances),
             # mean realised coverage over the instances that have one;

@@ -24,7 +24,7 @@ import json
 import logging
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -380,6 +380,62 @@ def diagnostics_summary(bundle: DkDtACIBundle) -> dict[str, Any]:
         alpha_agg / dominant_gamma / weight_entropy_bits / half_width
     """
     return bundle.diagnostics()
+
+
+def warmup_summary(diag: dict[str, Any]) -> dict[str, Any]:
+    """Where the warm-up stands, from the coordinator's `dtaci_diagnostics`.
+
+    Returns `min_n_updates`, a one-line `status`, and
+    `coverage_expected_date`: the earliest day a realised coverage can
+    appear if no day is missed, or None once it exists or while no day is
+    recorded or scored to count from.
+
+    v2.22.10: "warm" is the bundle's own count (n_updates >= min_warmup).
+    It used to be guessed from a non-zero half_width, which is non-zero
+    after the first scored day, so the status said "48/48 warm" while no
+    band was published.
+    """
+    zones = [z for z in (diag.get("zones") or {}).values() if z.get("per_k")]
+    updates = [int(inst.get("n_updates") or 0)
+               for z in zones for block in z["per_k"].values()
+               for inst in block.values()]
+    if not updates:
+        return {"min_n_updates": 0, "status": "no data",
+                "coverage_expected_date": None}
+    n = min(updates)
+    warm = sum(int(z.get("n_warm_instances") or 0) for z in zones)
+    count = f"{warm}/{len(updates)} warm"
+    to_band = max(0, max(z["min_warmup"] for z in zones) - n)
+    to_bias = max(0, max(z["bias_warmup_steps"] for z in zones) - n)
+    if to_band:
+        status = (f"cold start ({count}; scored days still needed: "
+                  f"{to_band} for the first band, {to_bias} for bias correction)")
+    elif to_bias:
+        status = (f"warming up ({count}; scored days still needed: "
+                  f"{to_bias} for bias correction)")
+    else:
+        status = f"ready ({count})"
+
+    expected = None
+    missing = max(z["coverage_min_days"] - int(z.get("min_coverage_days") or 0)
+                  for z in zones)
+    if missing > 0:
+        # The next day to be scored is the first of the days still needed.
+        last = diag.get("last_scored_date")
+        nxt = diag.get("next_update_date")
+        try:
+            if nxt:
+                first = date.fromisoformat(nxt)
+            elif last:
+                first = date.fromisoformat(last) + timedelta(days=1)
+            else:
+                first = None
+            if first is not None:
+                expected = (first + timedelta(days=to_band + missing - 1)).isoformat()
+        except (TypeError, ValueError):
+            expected = None
+    return {"min_n_updates": n, "status": status,
+            "coverage_expected_date": expected}
 
 
 # Legacy hourly-DtACI path (Phase B v1) -- kept for one transition
