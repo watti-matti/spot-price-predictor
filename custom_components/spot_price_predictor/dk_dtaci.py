@@ -272,6 +272,10 @@ class DkDtACIBundle:
                     "n_updates": inst.n_updates,
                     "coverage": round(cov, 4) if cov is not None else None,
                     "coverage_days": len(inst.hits),
+                    # v2.22.11: raw count behind `coverage`, published from the first
+                    # live band: a count is honest before 7 days, a
+                    # percentage is not.
+                    "coverage_days_inside": int(sum(inst.hits)),
                     "adaptive_level": round(level, 4),
                     "alpha_agg": round(inst.effective_alpha, 4),
                     "bias_ema": (round(bc.bias_estimate, 4)

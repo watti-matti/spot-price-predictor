@@ -100,6 +100,22 @@ def test_bundle_cold_start_reports_no_coverage_but_an_adaptive_level():
     assert r["adaptive_level"] == pytest.approx(0.9)
 
 
+def test_day_counts_start_with_the_first_live_band():
+    """The per-k chart needs figures long before the percentage exists."""
+    b = dk.DkDtACIBundle()
+    flat = [50.0] * 24
+    for day in range(1, 13):
+        # Errors of 1 until the band is live, then one miss on day 8.
+        f = [v + (100.0 if day == 8 else 1.0) for v in flat]
+        b.update(f, f, flat, flat)
+        r = b.diagnostics()["per_k"]["peak"][3]
+        live = max(0, day - 5)
+        assert r["coverage_days"] == live
+        assert r["coverage_days_inside"] == live - (1 if day >= 8 else 0)
+        assert (r["coverage"] is None) == (live < 7)
+    assert r["coverage"] == pytest.approx(6 / 7, abs=1e-4)
+
+
 # ---------------------------------------------------------------- the card
 CARD = REPO / "docs" / "yaml_examples" / "spp_dashboard.yaml"
 
@@ -170,8 +186,8 @@ def test_card_labels_only_measured_coverage_realized():
     (dtaci_fi_mean_coverage since v2.22.3), never the adaptive level, and
     its maths must be guarded against the null it is during warm-up."""
     raw = CARD.read_text(encoding="utf-8")
-    # The adaptive level may be charted (it exists before coverage is
-    # measured), but only in a series that says it is not a measurement.
+    # The adaptive level is ~90 % at every k and is not a measurement, so it
+    # is not charted; coverage is charted as day counts.
     yaml = pytest.importorskip("yaml")
     doc = yaml.safe_load(raw)
     view = next(v for v in doc["views"] if v.get("title") == "DtACI")
@@ -186,9 +202,9 @@ def test_card_labels_only_measured_coverage_realized():
             for v in c:
                 yield from series(v)
     level = [s for s in series(view) if "adaptive_level" in s.get("data_generator", "")]
-    assert level, "the band level is no longer charted"
-    for s in level:
-        assert "not measured" in s["name"] and "coverage" not in s["data_generator"], s["name"]
+    assert not level
+    counts = [s for s in series(view) if "coverage_days_inside" in s.get("data_generator", "")]
+    assert [s["name"] for s in counts] == ["inside the band", "outside the band"] * 2
     for c in _markdowns():
         assert "adaptive_level" not in c
     for line in raw.splitlines():
@@ -221,6 +237,6 @@ def test_card_says_when_coverage_can_first_appear():
     base = _attrs(dk.DkDtACIBundle().diagnostics())
     dated = "\n".join(_render(m, {**base, "dtaci_coverage_expected_date": "2026-12-24"})
                       for m in _markdowns())
-    assert "7 days with live bands: 2026-12-24 at the earliest; until then" in dated
+    assert "7 days with live bands: 2026-12-24 at the earliest; the day counts" in dated
     plain = "\n".join(_render(m, base) for m in _markdowns())
-    assert "7 days with live bands; until then" in plain
+    assert "7 days with live bands; the day counts" in plain
