@@ -263,6 +263,22 @@ def retrain_se1(repo_root: Path, data_dir: Path,
             "feature_count": len(art["feature_names"]), "gate": gate}
 
 
+#: Shown when the service is called on an installation without the trainer.
+NOT_AVAILABLE = (
+    "Retraining needs the full project (training scripts and price history), "
+    "which the HACS package does not contain. Update Spot Price Predictor in "
+    "HACS instead: releases carry refreshed models. To train your own, clone "
+    "https://github.com/watti-matti/spot-price-predictor on a computer and "
+    "run scripts/retrain_model."
+)
+
+
+def training_code_available(repo_root: Path | None = None) -> bool:
+    """True in a full checkout, False in a HACS installation."""
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[2]
+    return (root / "studies" / "build_weather_free_model.py").is_file()
+
+
 # ── Orchestrator ───────────────────────────────────────────────────
 
 

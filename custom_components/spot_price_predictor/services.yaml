@@ -47,6 +47,9 @@ force_refresh:
 retrain_models:
   name: Retrain prediction model artifacts
   description: >
+    Only for a full project checkout: the HACS package has no training
+    scripts or price history, and there the service just says so. HACS
+    users get refreshed models with new releases.
     Refit the L1 seasonal components, L2+L3+L4 spike-tail model, and
     (optionally) the solar sub-model from the latest cached data.
     Replaces the shipped JSON artifacts atomically and reloads the

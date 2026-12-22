@@ -8,6 +8,7 @@ from pathlib import Path
 
 import voluptuous as vol
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 import homeassistant.helpers.config_validation as cv
@@ -166,7 +167,8 @@ def _register_services(hass: HomeAssistant) -> None:
                     coordinator.model = SpotPriceModel.load(USER_COEFS_PATH)
                     await coordinator.async_request_refresh()
 
-            hass.components.persistent_notification.async_create(
+            persistent_notification.async_create(
+                hass,
                 f"Model coefficients updated successfully.\n"
                 f"Features: {coefs.get('feature_count', '?')}\n"
                 f"Version: {coefs.get('model_version', '?')}\n"
@@ -191,7 +193,8 @@ def _register_services(hass: HomeAssistant) -> None:
                 coordinator.model = SpotPriceModel.load()
                 await coordinator.async_request_refresh()
 
-        hass.components.persistent_notification.async_create(
+        persistent_notification.async_create(
+            hass,
             "Model reset to bundled default coefficients.",
             title="Spot Price Predictor",
             notification_id=f"{DOMAIN}_coefs_reset",
@@ -224,7 +227,8 @@ def _register_services(hass: HomeAssistant) -> None:
                 f"Then upload with the `{DOMAIN}.{SERVICE_UPLOAD_COEFFICIENTS}` service."
             )
 
-            hass.components.persistent_notification.async_create(
+            persistent_notification.async_create(
+                hass,
                 info,
                 title="Spot Price Predictor — Model Info",
                 notification_id=f"{DOMAIN}_model_info",
@@ -251,6 +255,16 @@ def _register_services(hass: HomeAssistant) -> None:
         from . import retrain as _retrain
         from .pipeline import Pipeline
 
+        if not _retrain.training_code_available():
+            _LOGGER.warning("retrain_models: %s", _retrain.NOT_AVAILABLE)
+            persistent_notification.async_create(
+                hass,
+                _retrain.NOT_AVAILABLE,
+                title="Spot Price Predictor — Retraining",
+                notification_id=f"{DOMAIN}_retrain_failed",
+            )
+            return
+
         layers = call.data.get("layers")
         fingrid_key = call.data.get("fingrid_api_key")
 
@@ -266,7 +280,8 @@ def _register_services(hass: HomeAssistant) -> None:
             result = await hass.async_add_executor_job(_run)
         except Exception as err:
             _LOGGER.exception("retrain_models failed: %s", err)
-            hass.components.persistent_notification.async_create(
+            persistent_notification.async_create(
+                hass,
                 f"Model retraining failed: {err}",
                 title="Spot Price Predictor",
                 notification_id=f"{DOMAIN}_retrain_failed",
@@ -310,7 +325,8 @@ def _register_services(hass: HomeAssistant) -> None:
             f"Coordinator reloads: {reloaded}\n\n"
             + "\n".join(details_lines)
         )
-        hass.components.persistent_notification.async_create(
+        persistent_notification.async_create(
+            hass,
             msg, title="Spot Price Predictor — Retraining",
             notification_id=f"{DOMAIN}_retrain_complete",
         )

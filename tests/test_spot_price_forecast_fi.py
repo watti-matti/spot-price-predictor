@@ -33,7 +33,7 @@ def _stub_ha_and_load_sensor():
     _fake("homeassistant.components")
     _fake("homeassistant.components.sensor",
             SensorDeviceClass=SimpleNamespace(
-                MONETARY="monetary", WIND_SPEED="wind_speed"),
+                MONETARY="monetary", WIND_SPEED="wind_speed", POWER="power"),
             SensorEntity=object,
             SensorStateClass=SimpleNamespace(
                 MEASUREMENT="measurement", TOTAL="total"),
@@ -87,6 +87,7 @@ def _stub_ha_and_load_sensor():
     src = src.replace("from .dtaci_integration import",
                       "from _spp_dtaci_integration import")
     sensor_mod = type(sys)("_spp_sensor")
+    sensor_mod.__file__ = str(_PKG / "sensor.py")
     exec(compile(src, str(_PKG / "sensor.py"), "exec"), sensor_mod.__dict__)
     sys.modules["_spp_sensor"] = sensor_mod
     yield sensor_mod

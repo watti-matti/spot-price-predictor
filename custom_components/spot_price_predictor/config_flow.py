@@ -27,6 +27,8 @@ from .const import (
     CONF_SELLER_MARGIN,
     DEFAULT_SELLER_MARGIN,
     CONF_NORDPOOL_ENTITY,
+    CONF_NORDPOOL_INCLUDES_VAT,
+    DEFAULT_NORDPOOL_INCLUDES_VAT,
     CONF_ENABLE_PV_SELLING,
     CONF_PV_SELL_COMMISSION,
     DEFAULT_PV_SELL_COMMISSION,
@@ -139,6 +141,9 @@ class SpotPricePredictorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data[CONF_NORDPOOL_ENTITY] = user_input.get(
                 CONF_NORDPOOL_ENTITY, ""
             )
+            self._data[CONF_NORDPOOL_INCLUDES_VAT] = user_input.get(
+                CONF_NORDPOOL_INCLUDES_VAT, DEFAULT_NORDPOOL_INCLUDES_VAT
+            )
             self._data[CONF_ENABLE_PV_SELLING] = user_input.get(
                 CONF_ENABLE_PV_SELLING, False
             )
@@ -176,6 +181,8 @@ class SpotPricePredictorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 description={"suggested_value": DEFAULT_ENERGY_TAX},
             ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=0.20)),
             vol.Optional(CONF_NORDPOOL_ENTITY, default=""): str,
+            vol.Optional(CONF_NORDPOOL_INCLUDES_VAT,
+                         default=DEFAULT_NORDPOOL_INCLUDES_VAT): bool,
             vol.Optional(CONF_ENABLE_PV_SELLING, default=False): bool,
             vol.Optional(
                 CONF_PV_SELL_COMMISSION,
@@ -389,6 +396,9 @@ class SpotPriceOptionsFlow(config_entries.OptionsFlow):
                 new_data[CONF_NORDPOOL_ENTITY] = user_input.get(
                     CONF_NORDPOOL_ENTITY, ""
                 )
+                new_data[CONF_NORDPOOL_INCLUDES_VAT] = user_input.get(
+                    CONF_NORDPOOL_INCLUDES_VAT, DEFAULT_NORDPOOL_INCLUDES_VAT
+                )
                 new_data[CONF_ENABLE_PV_SELLING] = user_input.get(
                     CONF_ENABLE_PV_SELLING, False
                 )
@@ -499,6 +509,11 @@ class SpotPriceOptionsFlow(config_entries.OptionsFlow):
                 CONF_NORDPOOL_ENTITY,
                 default=current.get(CONF_NORDPOOL_ENTITY, ""),
             ): str,
+            vol.Optional(
+                CONF_NORDPOOL_INCLUDES_VAT,
+                default=current.get(CONF_NORDPOOL_INCLUDES_VAT,
+                                    DEFAULT_NORDPOOL_INCLUDES_VAT),
+            ): bool,
             vol.Optional(
                 CONF_ENABLE_PV_SELLING,
                 default=current.get(CONF_ENABLE_PV_SELLING, False),

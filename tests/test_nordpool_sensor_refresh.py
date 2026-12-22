@@ -123,9 +123,10 @@ def test_sensor_follows_the_nordpool_entity(sensor_mod, cls_name):
     assert s.writes == 2
 
 
-def test_no_listener_without_a_nordpool_entity(sensor_mod):
+def test_only_the_hourly_tick_without_a_nordpool_entity(sensor_mod):
     CALLS["state"].clear(); CALLS["time"].clear()
     s = sensor_mod.SpotElectricityPriceSensor(object(), _Entry(""), None)
     s.hass = object()
     asyncio.run(s.async_added_to_hass())
-    assert CALLS["state"] == [] and CALLS["time"] == [] and s.removers == []
+    # The price then comes from the coordinator's rows, one per hour.
+    assert CALLS["state"] == [] and len(CALLS["time"]) == 1 and len(s.removers) == 1

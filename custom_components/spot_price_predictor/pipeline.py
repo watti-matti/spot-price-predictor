@@ -1120,12 +1120,13 @@ class Pipeline:
                 dk_peak_eur_mwh:  list[24] mean of i+1 priciest hours
                 hours_in_day:    int (24 for full days, less for edges)
         """
-        import pandas as pd
-        ts = pd.DatetimeIndex(timestamps, tz="UTC")
-        ser = pd.Series(hourly_prediction, index=ts)
+        # numpy only: pandas is not a declared requirement, and a Home
+        # Assistant install without it would lose the whole forecast.
+        pred = np.asarray(hourly_prediction, dtype=float)
+        days = np.asarray(timestamps, dtype="datetime64[s]").astype("datetime64[D]")
         out = []
-        for date, day in ser.groupby(ts.date):
-            vals = np.sort(day.values)
+        for date in np.unique(days):
+            vals = np.sort(pred[days == date])
             if len(vals) < 1:
                 continue
             n = len(vals)

@@ -7,13 +7,16 @@ Provides two forecast sensors:
 Optimization functions (cheapest hours, load scheduling) belong in a
 separate thermal optimization integration that consumes these forecasts.
 
-Optional Nordpool sensors provide actual spot prices for comparison.
+Published-price sensors (from a Nordpool sensor, else the prices the
+integration fetches itself) sit beside the forecast for comparison.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -34,6 +37,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import (
     DOMAIN,
     CONF_NORDPOOL_ENTITY,
+    CONF_NORDPOOL_INCLUDES_VAT,
+    DEFAULT_NORDPOOL_INCLUDES_VAT,
     CONF_ENABLE_PV_SELLING,
     CONF_PV_SELL_COMMISSION,
     DEFAULT_PV_SELL_COMMISSION,
@@ -54,6 +59,10 @@ from .dtaci_integration import warmup_summary
 
 _LOGGER = logging.getLogger(__name__)
 
+#: From the manifest, so the device page cannot fall behind a release.
+VERSION: str = json.loads(
+    (Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))["version"]
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -68,15 +77,12 @@ async def async_setup_entry(
         SpotPriceForecastSensor(coordinator, entry),
         DurationForecastSensor(coordinator, entry),
         EffectiveWindSpeedSensor(coordinator, entry),
+        # Always created (v2.22.12), empty when not set up: apexcharts-card
+        # replaces a whole chart with an error if one entity is missing.
+        SpotElectricityPriceSensor(coordinator, entry, hass),
+        SpotElectricitySellingPriceSensor(coordinator, entry, hass),
+        PvPowerForecastSensor(coordinator, entry),
     ]
-
-    # Add Nordpool-derived sensors if entity is configured
-    nordpool_entity = entry.data.get(CONF_NORDPOOL_ENTITY, "")
-    if nordpool_entity:
-        entities.append(SpotElectricityPriceSensor(coordinator, entry, hass))
-        if entry.data.get(CONF_ENABLE_PV_SELLING, False):
-            entities.append(SpotElectricitySellingPriceSensor(coordinator, entry, hass))
-
     async_add_entities(entities)
 
 
@@ -87,7 +93,7 @@ def _device_info(entry: ConfigEntry) -> dict[str, Any]:
         "name": "Spot Price Predictor",
         "manufacturer": "watti-matti",
         "model": "Spot Price Predictor",
-        "sw_version": "2.11.10",
+        "sw_version": VERSION,
     }
 
 
@@ -593,7 +599,7 @@ class DurationForecastSensor(CoordinatorEntity, SensorEntity):
         return _device_info(self._entry)
 
 
-# ── Nordpool sensors (optional, for actual price comparison) ────────
+# ── Published prices, beside the forecast (never spliced into it) ────────
 
 
 def _normalize_entity_id(entity_id: str) -> str:
@@ -609,6 +615,17 @@ def _normalize_entity_id(entity_id: str) -> str:
     if not entity_id or "." in entity_id:
         return entity_id
     return f"sensor.{entity_id}"
+
+
+def _local_tz():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _utc_hour(ts: datetime) -> datetime:
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
 
 def _get_tariff_config(entry: ConfigEntry) -> dict[str, float]:
@@ -662,13 +679,41 @@ def _normalize_ts_to_iso(ts: Any) -> str | None:
     return None
 
 
+def _nordpool_factor(attrs: Any) -> float | None:
+    """What to multiply a Nordpool sensor's numbers by to get EUR/kWh.
+
+    The sensor's own settings decide its unit: cents or euros, per kWh or
+    MWh. None when the currency is not the euro: Finnish prices cannot be
+    read from it."""
+    unit = str(attrs.get("unit_of_measurement") or "").strip().lower()
+    money, _, energy = unit.partition("/")
+    currency = str(attrs.get("currency") or "").strip().lower()
+    foreign = ("sek", "nok", "dkk", "kr", "öre", "øre", "pln", "gbp", "£")
+    if currency in foreign or money.strip() in foreign:
+        return None
+    energy = (energy.strip() or str(attrs.get("unit") or "").strip().lower())
+    factor = {"mwh": 1e-3, "wh": 1e3}.get(energy, 1.0)
+    cents = ("c", "ct", "snt", "cent", "cents", "¢", "€c", "c€")
+    if attrs.get("price_in_cents") is True or money.strip() in cents:
+        factor /= 100.0
+    return factor
+
+
+def _first_present(row: dict[str, Any], *keys: str) -> Any:
+    """First value that is not None. A price of 0 is a price."""
+    return next((row[k] for k in keys if row.get(k) is not None), None)
+
+
 def _process_nordpool_data(hass: HomeAssistant, entity_id: str) -> list[dict[str, Any]]:
     """Process Nordpool sensor attributes into a deduplicated continuous timeline.
 
     Tries 'data' attribute first, then falls back to today/tomorrow.
     Returns sorted, deduplicated list with one entry per source timestep
     (24 entries when Nordpool publishes hourly; 96 when it publishes
-    quarter-hourly per the EU 15-minute-settlement rollout 2025+).
+    quarter-hourly per the EU 15-minute-settlement rollout 2025+), in
+    EUR/kWh whatever unit the sensor is set to. Empty for a sensor without
+    a price list, such as those of Home Assistant's own Nord Pool
+    integration.
 
     All timestamps are normalised to canonical ISO 8601 with 'T' separator
     so downstream consumers can `datetime.fromisoformat()` them reliably
@@ -680,29 +725,35 @@ def _process_nordpool_data(hass: HomeAssistant, entity_id: str) -> list[dict[str
 
     entries: dict[str, float] = {}
     attrs = state.attributes
+    factor = _nordpool_factor(attrs)
+    if factor is None:
+        return []
+
+    def _add(row: Any, ts_keys: tuple[str, ...], price_keys: tuple[str, ...]) -> None:
+        if not isinstance(row, dict):
+            return
+        ts_iso = _normalize_ts_to_iso(_first_present(row, *ts_keys))
+        price = _first_present(row, *price_keys)
+        if not ts_iso or price is None or ts_iso in entries:
+            return
+        try:
+            value = float(price)
+        except (TypeError, ValueError):
+            return
+        if value == value and abs(value) != float("inf"):
+            entries[ts_iso] = value * factor
 
     data_attr = attrs.get("data")
     if data_attr and isinstance(data_attr, list):
-        for d in data_attr:
-            ts = (d.get("Timestamp") or d.get("timestamp")
-                  or d.get("start"))
-            price = (d.get("TotalPrice") or d.get("total_price")
-                     or d.get("price") or d.get("value"))
-            ts_iso = _normalize_ts_to_iso(ts)
-            if ts_iso and price is not None:
-                entries[ts_iso] = float(price)
+        for row in data_attr:
+            _add(row, ("Timestamp", "timestamp", "start"),
+                 ("TotalPrice", "total_price", "price", "value"))
     else:
         for attr_name in ("raw_today", "raw_tomorrow", "today", "tomorrow"):
-            prices = attrs.get(attr_name)
-            if prices and isinstance(prices, list):
-                for p in prices:
-                    if isinstance(p, dict):
-                        ts = p.get("start") or p.get("timestamp")
-                        price = p.get("value") or p.get("price")
-                        ts_iso = _normalize_ts_to_iso(ts)
-                        if (ts_iso and price is not None
-                                and ts_iso not in entries):
-                            entries[ts_iso] = float(price)
+            rows = attrs.get(attr_name)
+            if isinstance(rows, list):
+                for row in rows:
+                    _add(row, ("start", "timestamp"), ("value", "price"))
 
     return sorted(
         [{"timestamp": k, "price_eur_kwh": v} for k, v in entries.items()],
@@ -711,7 +762,7 @@ def _process_nordpool_data(hass: HomeAssistant, entity_id: str) -> list[dict[str
 
 
 class _FollowsNordpoolEntity:
-    """Rewrite the sensor whenever the configured Nordpool entity changes.
+    """Published spot prices, from the Nordpool entity or SPP's own fetch.
 
     These sensors read the Nordpool entity's state and attributes when
     they are written. As plain coordinator entities they were written only
@@ -720,16 +771,19 @@ class _FollowsNordpoolEntity:
     appear until the next refresh. The hourly tick also catches the
     day/night transfer-tariff switch when the spot price itself does not
     change at that hour.
+
+    v2.22.12: without a usable Nordpool entity the published prices the
+    integration fetches for itself are shown instead, so the sensors and
+    the dashboard work on any installation. Those are hourly and refresh
+    with the coordinator.
     """
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        entity_id = _normalize_entity_id(
-            self._entry.data.get(CONF_NORDPOOL_ENTITY, ""))
-        if not entity_id:
-            return
-        self.async_on_remove(async_track_state_change_event(
-            self.hass, [entity_id], self._handle_nordpool_change))
+        entity_id = self._nordpool_entity()
+        if entity_id:
+            self.async_on_remove(async_track_state_change_event(
+                self.hass, [entity_id], self._handle_nordpool_change))
         self.async_on_remove(async_track_time_change(
             self.hass, self._handle_hour_tick, minute=0, second=5))
 
@@ -741,9 +795,57 @@ class _FollowsNordpoolEntity:
     def _handle_hour_tick(self, now: datetime) -> None:
         self.async_write_ha_state()
 
+    def _nordpool_entity(self) -> str:
+        return _normalize_entity_id(
+            self._entry.data.get(CONF_NORDPOOL_ENTITY, "") or "")
+
+    def _vat_divisor(self) -> float:
+        """Removes the VAT a Nordpool sensor was set to include."""
+        if not self._entry.data.get(CONF_NORDPOOL_INCLUDES_VAT,
+                                    DEFAULT_NORDPOOL_INCLUDES_VAT):
+            return 1.0
+        return float(_get_tariff_config(self._entry)["vat"]) or 1.0
+
+    def _own_published(self) -> list[dict[str, Any]]:
+        data = getattr(self.coordinator, "data", None) or {}
+        return [
+            {"timestamp": row["timestamp"],
+             "price_eur_kwh": float(row["published_spot_eur_mwh"]) / 1000.0}
+            for row in data.get("forecast") or []
+            if row.get("published_spot_eur_mwh") is not None
+        ]
+
+    def _spot_timeline(self) -> tuple[list[dict[str, Any]], str]:
+        """(published spot prices in EUR/kWh excl. VAT, where they came from)."""
+        entity_id = self._nordpool_entity()
+        if entity_id:
+            rows = _process_nordpool_data(self._hass, entity_id)
+            if rows:
+                vat = self._vat_divisor()
+                return ([{**r, "price_eur_kwh": r["price_eur_kwh"] / vat}
+                         for r in rows], entity_id)
+        return self._own_published(), "spot_price_predictor"
+
+    def _spot_now(self) -> float | None:
+        """The current spot price in EUR/kWh excl. VAT."""
+        entity_id = self._nordpool_entity()
+        state = self._hass.states.get(entity_id) if entity_id else None
+        if state is not None and state.state not in ("unknown", "unavailable"):
+            factor = _nordpool_factor(state.attributes)
+            try:
+                if factor is not None:
+                    return float(state.state) * factor / self._vat_divisor()
+            except (ValueError, TypeError):
+                pass
+        hour = _utc_hour(datetime.now(timezone.utc))
+        for row in self._own_published():
+            if _utc_hour(datetime.fromisoformat(row["timestamp"])) == hour:
+                return row["price_eur_kwh"]
+        return None
+
 
 class SpotElectricityPriceSensor(_FollowsNordpoolEntity, CoordinatorEntity, SensorEntity):
-    """Actual total consumer electricity price from Nordpool.
+    """Actual total consumer electricity price, from published spot prices.
 
     Applies the same overhead as the forecast consumer price:
     (spot + seller_margin + transfer + energy_tax) x VAT
@@ -765,48 +867,31 @@ class SpotElectricityPriceSensor(_FollowsNordpoolEntity, CoordinatorEntity, Sens
 
     @property
     def native_value(self) -> float | None:
-        entity_id = _normalize_entity_id(
-            self._entry.data.get(CONF_NORDPOOL_ENTITY, ""))
-        if not entity_id:
+        spot = self._spot_now()
+        if spot is None:
             return None
-        state = self._hass.states.get(entity_id)
-        if state and state.state not in ("unknown", "unavailable"):
-            try:
-                spot = float(state.state)
-                tariff = _get_tariff_config(self._entry)
-                now_hour = datetime.now().hour
-                return round(_spot_to_consumer(spot, now_hour, tariff), 5)
-            except (ValueError, TypeError):
-                pass
-        return None
+        hour = datetime.now(timezone.utc).astimezone(_local_tz()).hour
+        return round(_spot_to_consumer(spot, hour, _get_tariff_config(self._entry)), 5)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        entity_id = _normalize_entity_id(
-            self._entry.data.get(CONF_NORDPOOL_ENTITY, ""))
-        if not entity_id:
-            return {}
         tariff = _get_tariff_config(self._entry)
-        raw_timeline = _process_nordpool_data(self._hass, entity_id)
-        consumer_timeline = []
-        for entry_item in raw_timeline:
+        rows, source = self._spot_timeline()
+        timeline = []
+        for row in rows:
             try:
-                ts = datetime.fromisoformat(entry_item["timestamp"])
-                try:
-                    from zoneinfo import ZoneInfo
-                    local_hour = ts.astimezone(ZoneInfo(DEFAULT_TIMEZONE)).hour
-                except Exception:
-                    local_hour = (ts.hour + 3) % 24
-                consumer = _spot_to_consumer(entry_item["price_eur_kwh"], local_hour, tariff)
-                consumer_timeline.append({
-                    "timestamp": entry_item["timestamp"],
-                    "price_eur_kwh": round(consumer, 5),
-                })
+                local_hour = datetime.fromisoformat(
+                    row["timestamp"]).astimezone(_local_tz()).hour
             except (ValueError, TypeError):
                 continue
+            timeline.append({
+                "timestamp": row["timestamp"],
+                "price_eur_kwh": round(
+                    _spot_to_consumer(row["price_eur_kwh"], local_hour, tariff), 5),
+            })
         return {
-            "timeline": consumer_timeline,
-            "source_entity": entity_id,
+            "timeline": timeline,
+            "source_entity": source,
             "unit": "EUR/kWh",
             "includes": "spot + margin + transfer + tax + VAT",
         }
@@ -834,43 +919,96 @@ class SpotElectricitySellingPriceSensor(_FollowsNordpoolEntity, CoordinatorEntit
         self._hass = hass
 
     @property
+    def _selling(self) -> bool:
+        return bool(self._entry.data.get(CONF_ENABLE_PV_SELLING, False))
+
+    @property
     def native_value(self) -> float | None:
-        entity_id = _normalize_entity_id(
-            self._entry.data.get(CONF_NORDPOOL_ENTITY, ""))
-        commission = self._entry.data.get(CONF_PV_SELL_COMMISSION, DEFAULT_PV_SELL_COMMISSION)
-        if not entity_id:
+        spot = self._spot_now() if self._selling else None
+        if spot is None:
             return None
-        state = self._hass.states.get(entity_id)
-        if state and state.state not in ("unknown", "unavailable"):
-            try:
-                return max(0.0, float(state.state) - commission)
-            except (ValueError, TypeError):
-                pass
+        commission = self._entry.data.get(CONF_PV_SELL_COMMISSION, DEFAULT_PV_SELL_COMMISSION)
+        return max(0.0, spot - commission)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        # Always present, so a dashboard that lists this sensor still draws
+        # its other series; empty until PV selling is enabled.
+        if not self._selling:
+            return {"timeline": [], "enabled": False, "unit": "EUR/kWh"}
+        commission = self._entry.data.get(CONF_PV_SELL_COMMISSION, DEFAULT_PV_SELL_COMMISSION)
+        rows, source = self._spot_timeline()
+        return {
+            "timeline": [
+                {"timestamp": r["timestamp"],
+                 "price_eur_kwh": round(max(0.0, r["price_eur_kwh"] - commission), 5)}
+                for r in rows
+            ],
+            "enabled": True,
+            "commission_eur_kwh": commission,
+            "source_entity": source,
+            "unit": "EUR/kWh",
+        }
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        return _device_info(self._entry)
+
+
+# ── Household PV power (available only when PV is set up) ───────────
+
+
+class PvPowerForecastSensor(CoordinatorEntity, SensorEntity):
+    """Forecast power of the household's own PV system, this hour (W).
+
+    The hourly series is `pv_power_w` in the Price Forecast sensor's rows.
+    Unavailable without PV, which is how the dashboard decides between
+    this household's PV power and the Finnish average irradiance. It is a
+    forecast, never the measured production.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "PV Power Forecast"
+    _attr_native_unit_of_measurement = "W"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:solar-power-variant"
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_pv_power_forecast"
+        self._entry = entry
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_track_time_change(
+            self.hass, self._handle_hour_tick, minute=0, second=5))
+
+    @callback
+    def _handle_hour_tick(self, now: datetime) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        return self.native_value is not None
+
+    @property
+    def native_value(self) -> float | None:
+        data = self.coordinator.data or {}
+        if not data.get("pv_enabled"):
+            return None
+        hour = _utc_hour(datetime.now(timezone.utc))
+        for row in data.get("forecast") or []:
+            if _utc_hour(datetime.fromisoformat(row["timestamp"])) == hour:
+                return row.get("pv_power_w")
         return None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        entity_id = _normalize_entity_id(
-            self._entry.data.get(CONF_NORDPOOL_ENTITY, ""))
-        commission = self._entry.data.get(CONF_PV_SELL_COMMISSION, DEFAULT_PV_SELL_COMMISSION)
-        if not entity_id:
-            return {}
-
-        raw_timeline = _process_nordpool_data(self._hass, entity_id)
-        timeline = [
-            {
-                "timestamp": e["timestamp"],
-                "price_eur_kwh": round(max(0.0, e["price_eur_kwh"] - commission), 5),
-            }
-            for e in raw_timeline
-        ]
-
-        return {
-            "timeline": timeline,
-            "commission_eur_kwh": commission,
-            "source_entity": entity_id,
-            "unit": "EUR/kWh",
-        }
+        data = self.coordinator.data or {}
+        return {"pv_source": data.get("pv_source"),
+                "pv_irradiance_source": data.get("pv_irradiance_source")}
 
     @property
     def device_info(self) -> dict[str, Any]:
