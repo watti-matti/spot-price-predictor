@@ -10,7 +10,7 @@
       },
       "operator": {
         "title": "Electricity Operator & Tariffs",
-        "description": "Select your network operator or choose 'Custom' to enter your own rates. Day rate applies Mon-Fri 07:00-22:00, night rate applies at other times.",
+        "description": "Select your network operator or choose 'Custom' to enter your own rates. Day rate applies every day 07:00-22:00, night rate at other times.",
         "data": {
           "operator": "Operator",
           "seller_margin": "Energy seller's margin (EUR/kWh, excl. VAT, from your contract)",
@@ -18,7 +18,8 @@
           "custom_night_rate": "Night transfer rate (EUR/kWh, excl. VAT)",
           "custom_vat": "VAT multiplier (e.g. 1.255 = 25.5%)",
           "custom_energy_tax": "Energy tax (EUR/kWh)",
-          "nordpool_entity": "Nordpool sensor entity ID (e.g., sensor.nordpool_kwh_fi_eur_3_10_0255, leave empty to skip)",
+          "nordpool_entity": "Nordpool sensor entity ID (e.g., sensor.nordpool_kwh_fi_eur_3_10_0255). Leave empty to use the published prices the integration fetches itself",
+          "nordpool_includes_vat": "The Nordpool sensor's prices include VAT",
           "enable_pv_selling": "Enable PV selling price sensor",
           "pv_sell_commission": "PV selling commission (EUR/kWh, e.g., 0.002 = 0.2 c/kWh)"
         }
@@ -30,6 +31,22 @@
           "fingrid_api_key": "Fingrid API key (recommended, free at data.fingrid.fi)",
           "enable_neighbor_prices": "Enable cross-border price data (Sweden SE1/SE3, Estonia)",
           "enable_dtaci_dk": "Enable DtACI online calibration (adaptive D(k) prediction intervals + bias correction)"
+        }
+      },
+      "pv_system": {
+        "title": "Solar Panels & Consumption",
+        "description": "Leave the peak power at 0 if you have no solar panels. The built-in estimate uses the weather at your Home Assistant location, rounded to about 10 km.",
+        "data": {
+          "pv_capacity_kwp": "PV peak power (kWp, 0 = no PV)",
+          "pv_tilt_deg": "Panel tilt (degrees from horizontal)",
+          "pv_azimuth_deg": "Panel direction (degrees: 90 = east, 180 = south, 270 = west)",
+          "pv_system_efficiency": "System efficiency (0.5-1.0)",
+          "pv_external_entity": "PV production forecast sensor (optional, replaces the built-in estimate)",
+          "pv_measured_power_entity": "Measured PV power sensor (optional, corrects today's forecast)",
+          "pv_export_grid_fee": "Grid fee on exported energy (EUR/kWh)",
+          "annual_consumption_kwh": "Total yearly consumption (kWh)",
+          "consumption_entity": "Consumption sensor (optional)",
+          "consumption_profile_entity": "Hourly consumption profile sensor (optional)"
         }
       }
     },
@@ -56,7 +73,21 @@
           "enable_neighbor_prices": "Enable cross-border price data",
           "enable_dtaci_dk": "Enable DtACI online calibration (adaptive D(k) prediction intervals + bias correction)",
           "fingrid_api_key": "Fingrid API key (recommended)",
-          "se1_term": "FI-SE1 price coupling (v2.22): off, shadow (shown beside the forecast, not applied) or on"
+          "se1_term": "FI-SE1 price coupling (v2.22): off, shadow (shown beside the forecast, not applied) or on",
+          "nordpool_entity": "Nordpool sensor entity ID (e.g., sensor.nordpool_kwh_fi_eur_3_10_0255). Leave empty to use the published prices the integration fetches itself",
+          "nordpool_includes_vat": "The Nordpool sensor's prices include VAT",
+          "enable_pv_selling": "Enable PV selling price sensor",
+          "pv_sell_commission": "PV selling commission (EUR/kWh, e.g., 0.002 = 0.2 c/kWh)",
+          "pv_capacity_kwp": "PV peak power (kWp, 0 = no PV)",
+          "pv_tilt_deg": "Panel tilt (degrees from horizontal)",
+          "pv_azimuth_deg": "Panel direction (degrees: 90 = east, 180 = south, 270 = west)",
+          "pv_system_efficiency": "System efficiency (0.5-1.0)",
+          "pv_external_entity": "PV production forecast sensor (optional, replaces the built-in estimate)",
+          "pv_measured_power_entity": "Measured PV power sensor (optional, corrects today's forecast)",
+          "pv_export_grid_fee": "Grid fee on exported energy (EUR/kWh)",
+          "annual_consumption_kwh": "Total yearly consumption (kWh)",
+          "consumption_entity": "Consumption sensor (optional)",
+          "consumption_profile_entity": "Hourly consumption profile sensor (optional)"
         }
       }
     }

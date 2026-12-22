@@ -178,6 +178,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         self._pv_nowcast_last_refresh_utc: datetime | None = None
         self._pv_nowcast_diag: dict[str, Any] = {}
         self._pv_forecast_snapshot: tuple[datetime, list[float]] | None = None
+        # v2.22.12: irradiance on the user's own panels (UTC hour -> W/m2),
+        # and whether each forecast hour's PV is known at all.
+        self._home_irradiance: dict[datetime, float] = {}
+        self._pv_known: list[bool] = []
         self.pv_export_grid_fee = float(entry.data.get(
             CONF_PV_EXPORT_GRID_FEE, DEFAULT_PV_EXPORT_GRID_FEE))
         self.pv_sell_commission = float(entry.data.get(
@@ -971,6 +975,31 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             start_utc = datetime.now(timezone.utc).replace(
                 minute=0, second=0, microsecond=0)
 
+        def _hour(i: int) -> datetime:
+            return start_utc + timedelta(hours=i)
+
+        def _irradiance(i: int) -> float | None:
+            """W/m2 at home when known, else the Finnish average."""
+            home = self._home_irradiance.get(_hour(i))
+            if home is not None:
+                return home
+            if i < len(weather):
+                return float(weather[i].get("solar_weighted", 0.0) or 0.0)
+            return None
+
+        def _internal(i: int) -> float:
+            # Home irradiance is already on the user's panel plane; the
+            # Finnish average is at 45 deg south and needs the corrections.
+            at_home = _hour(i) in self._home_irradiance
+            return estimate_pv_kwh_per_hour(
+                irradiance_w_m2=_irradiance(i) or 0.0,
+                capacity_kwp=self.pv_capacity_kwp,
+                tilt_deg=45.0 if at_home else self.pv_tilt_deg,
+                azimuth_deg=180.0 if at_home else self.pv_azimuth_deg,
+                efficiency=self.pv_efficiency,
+            )
+
+        can_estimate = self.pv_capacity_kwp > 0.0
         # Try external entity first
         external = self._read_external_pv_forecast()
         if external:
@@ -979,45 +1008,43 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             # positional fallback, or simply spurious night entries), which
             # places production in the middle of the night where the sun is
             # down. The Open-Meteo irradiance is aligned to the same forecast
-            # clock (weather[i] == start_utc + i, same index as the lookup
-            # below), so it is ground truth for "is the sun up": when
+            # clock, so it is ground truth for "is the sun up": when
             # irradiance is effectively zero, PV MUST be zero regardless of
             # what the external source claims. Daytime values pass through.
             sun_down_w_m2 = 5.0  # below this the sun is effectively down
-            have_irradiance = bool(weather)
+
             def _sun_is_up(i: int) -> bool:
                 # No irradiance data to judge against → don't gate (trust the
                 # external source rather than zeroing all PV).
-                if not have_irradiance or i >= len(weather):
-                    return True
-                solar = weather[i].get("solar_weighted", 0.0)
-                return float(solar or 0.0) > sun_down_w_m2
+                irr = _irradiance(i)
+                return True if irr is None else irr > sun_down_w_m2
+
+            # v2.22.12: which hours the source covers. Sources such as
+            # Forecast.Solar publish two days and omit the nights, so a
+            # missing hour on a day it covers is zero, but a day it does not
+            # cover is UNKNOWN, not zero. Unknown hours use the internal
+            # estimate when a capacity is configured.
             if isinstance(external, dict):
-                # Timestamp-aligned: pick the value for each forecast hour.
-                out = [
-                    (float(external.get(start_utc + timedelta(hours=i), 0.0))
-                     if _sun_is_up(i) else 0.0)
-                    for i in range(n_hours)
-                ]
+                days = {self._local_date_str(ts) for ts in external}
+                covered = [self._local_date_str(_hour(i)) in days
+                           for i in range(n_hours)]
+                values = [float(external.get(_hour(i), 0.0)) for i in range(n_hours)]
             else:
-                out = list(external[:n_hours])
-                while len(out) < n_hours:
-                    out.append(0.0)
-                out = [v if _sun_is_up(i) else 0.0 for i, v in enumerate(out)]
+                values = [float(v) for v in external[:n_hours]]
+                covered = [i < len(values) for i in range(n_hours)]
+                values += [0.0] * (n_hours - len(values))
+            out = [
+                (values[i] if _sun_is_up(i) else 0.0) if covered[i]
+                else (_internal(i) if can_estimate else 0.0)
+                for i in range(n_hours)
+            ]
+            self._pv_known = [c or can_estimate for c in covered]
             return self._apply_pv_nowcast(out, start_utc)
 
-        # Internal estimator from Open-Meteo solar irradiance
-        out = []
-        for i in range(n_hours):
-            irr = (weather[i].get("solar_weighted", 0.0)
-                   if i < len(weather) else 0.0)
-            out.append(estimate_pv_kwh_per_hour(
-                irradiance_w_m2=float(irr),
-                capacity_kwp=self.pv_capacity_kwp,
-                tilt_deg=self.pv_tilt_deg,
-                azimuth_deg=self.pv_azimuth_deg,
-                efficiency=self.pv_efficiency,
-            ))
+        # Internal estimator from Open-Meteo solar irradiance. With only an
+        # external entity configured, and that unreadable, nothing is known.
+        out = [_internal(i) for i in range(n_hours)]
+        self._pv_known = [can_estimate] * n_hours
         return self._apply_pv_nowcast(out, start_utc)
 
     def _read_measured_pv_kw(self) -> float | None:
@@ -1712,6 +1739,22 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
 
         raise UpdateFailed(f"API error (no cached data available): {err}") from err
 
+    async def _async_refresh_home_irradiance(self) -> None:
+        """Irradiance at Home Assistant's own location, for the PV estimate.
+
+        A failure falls back to the Finnish average, as before v2.22.12."""
+        lat = getattr(self.hass.config, "latitude", None)
+        lon = getattr(self.hass.config, "longitude", None)
+        self._home_irradiance = {}
+        if lat is None or lon is None:
+            return
+        try:
+            self._home_irradiance = await self.api.fetch_home_irradiance(
+                lat, lon, self.pv_tilt_deg, self.pv_azimuth_deg)
+        except Exception as err:
+            _LOGGER.warning("Irradiance at home unavailable, using the Finnish "
+                            "average for the PV estimate: %s", err)
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from APIs and run model inference."""
         _LOGGER.info("Update started")
@@ -1726,6 +1769,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             weather = weather_from(
                 weather_with_past,
                 datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0))
+
+            if self.pv_capacity_kwp > 0.0:
+                await self._async_refresh_home_irradiance()
 
             # v2.21.0: wind at the neighbour sites the model declares (one
             # request). A failure only drops the input: the model then uses
@@ -1941,6 +1987,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                         consumption_kwh=c_h,
                     )
                     entry["pv_production_kwh"] = round(p_h, 3)
+                    # Mean power over the hour; None where PV is unknown
+                    entry["pv_power_w"] = (round(p_h * 1000.0)
+                                           if self._pv_known[i] else None)
                     entry["baseload_kwh"] = round(c_h, 3)
                     entry["effective_eur_kwh"] = round(m_h, 4)
                     entry["net_household_cost_eur"] = round(n_h, 4)
@@ -2121,6 +2170,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 "pv_source": (
                     "external" if (self._pv_enabled and self.pv_external_entity)
                     else ("internal" if self._pv_enabled else "disabled")
+                ),
+                "pv_irradiance_source": (
+                    None if self.pv_capacity_kwp <= 0.0
+                    else "home" if self._home_irradiance else "finland_average"
                 ),
                 "baseload_kwh_per_hour": (
                     self.baseload_kwh_per_hour if self._pv_enabled else 0.0

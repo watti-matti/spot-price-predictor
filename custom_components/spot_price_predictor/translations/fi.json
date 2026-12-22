@@ -18,7 +18,8 @@
           "custom_night_rate": "Yösiirtohinta (EUR/kWh, alv 0%)",
           "custom_vat": "ALV-kerroin (esim. 1.255 = 25,5%)",
           "custom_energy_tax": "Sähkövero (EUR/kWh)",
-          "nordpool_entity": "Nordpool-sensorin entiteetti-ID (esim. sensor.nordpool_kwh_fi_eur_3_10_0255, tyhjä = ohita)",
+          "nordpool_entity": "Nordpool-sensorin entiteetti-ID (esim. sensor.nordpool_kwh_fi_eur_3_10_0255). Tyhjä = käytetään integraation itse hakemia julkaistuja hintoja",
+          "nordpool_includes_vat": "Nordpool-sensorin hinnat sisältävät arvonlisäveron",
           "enable_pv_selling": "Ota käyttöön aurinkosähkön myyntihintasensori",
           "pv_sell_commission": "Aurinkosähkön myyntipalkkio (EUR/kWh, esim. 0.002 = 0,2 c/kWh)"
         }
@@ -30,6 +31,22 @@
           "fingrid_api_key": "Fingrid API-avain (suositeltu, ilmainen osoitteessa data.fingrid.fi)",
           "enable_neighbor_prices": "Ota käyttöön rajat ylittävät hintatiedot (Ruotsi SE1/SE3, Viro)",
           "enable_dtaci_dk": "Ota käyttöön DtACI-online-kalibrointi (adaptiiviset D(k)-ennustevälit + biaskorjaus)"
+        }
+      },
+      "pv_system": {
+        "title": "Aurinkopaneelit ja kulutus",
+        "description": "Jätä huipputehoksi 0, jos sinulla ei ole aurinkopaneeleita. Oma arvio käyttää Home Assistantin sijainnin säätä noin 10 km:n tarkkuudella.",
+        "data": {
+          "pv_capacity_kwp": "Aurinkopaneelien huipputeho (kWp, 0 = ei paneeleita)",
+          "pv_tilt_deg": "Paneelien kallistus (astetta vaakatasosta)",
+          "pv_azimuth_deg": "Paneelien suunta (astetta: 90 = itä, 180 = etelä, 270 = länsi)",
+          "pv_system_efficiency": "Järjestelmän hyötysuhde (0,5-1,0)",
+          "pv_external_entity": "Aurinkosähkön tuotantoennusteen sensori (valinnainen, korvaa oman arvion)",
+          "pv_measured_power_entity": "Mitatun aurinkosähkötehon sensori (valinnainen, korjaa kuluvan päivän ennustetta)",
+          "pv_export_grid_fee": "Verkkomaksu myydystä sähköstä (EUR/kWh)",
+          "annual_consumption_kwh": "Vuosikulutus yhteensä (kWh)",
+          "consumption_entity": "Kulutussensori (valinnainen)",
+          "consumption_profile_entity": "Tuntikulutusprofiilin sensori (valinnainen)"
         }
       }
     },
@@ -56,7 +73,21 @@
           "enable_neighbor_prices": "Rajat ylittävät hintatiedot",
           "enable_dtaci_dk": "DtACI-online-kalibrointi (adaptiiviset D(k)-ennustevälit + biaskorjaus)",
           "fingrid_api_key": "Fingrid API-avain (suositeltu)",
-          "se1_term": "FI-SE1-hintakytkentä (v2.22): pois, varjo (näytetään ennusteen rinnalla, ei käytössä) tai päällä"
+          "se1_term": "FI-SE1-hintakytkentä (v2.22): pois, varjo (näytetään ennusteen rinnalla, ei käytössä) tai päällä",
+          "nordpool_entity": "Nordpool-sensorin entiteetti-ID (esim. sensor.nordpool_kwh_fi_eur_3_10_0255). Tyhjä = käytetään integraation itse hakemia julkaistuja hintoja",
+          "nordpool_includes_vat": "Nordpool-sensorin hinnat sisältävät arvonlisäveron",
+          "enable_pv_selling": "Ota käyttöön aurinkosähkön myyntihintasensori",
+          "pv_sell_commission": "Aurinkosähkön myyntipalkkio (EUR/kWh, esim. 0.002 = 0,2 c/kWh)",
+          "pv_capacity_kwp": "Aurinkopaneelien huipputeho (kWp, 0 = ei paneeleita)",
+          "pv_tilt_deg": "Paneelien kallistus (astetta vaakatasosta)",
+          "pv_azimuth_deg": "Paneelien suunta (astetta: 90 = itä, 180 = etelä, 270 = länsi)",
+          "pv_system_efficiency": "Järjestelmän hyötysuhde (0,5-1,0)",
+          "pv_external_entity": "Aurinkosähkön tuotantoennusteen sensori (valinnainen, korvaa oman arvion)",
+          "pv_measured_power_entity": "Mitatun aurinkosähkötehon sensori (valinnainen, korjaa kuluvan päivän ennustetta)",
+          "pv_export_grid_fee": "Verkkomaksu myydystä sähköstä (EUR/kWh)",
+          "annual_consumption_kwh": "Vuosikulutus yhteensä (kWh)",
+          "consumption_entity": "Kulutussensori (valinnainen)",
+          "consumption_profile_entity": "Tuntikulutusprofiilin sensori (valinnainen)"
         }
       }
     }

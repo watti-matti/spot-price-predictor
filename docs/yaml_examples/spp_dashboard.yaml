@@ -5,8 +5,10 @@
 #
 # Every number on these views comes from Spot Price Predictor itself.
 # Nothing reads another integration's entities directly. The published
-# prices are the integration's own conversion of your Nordpool entity
-# (configured in the integration), so no Nordpool entity id appears here.
+# prices come from your Nordpool entity if one is set in the integration,
+# and otherwise from the published prices the integration fetches itself.
+# Every view works on a default installation; what is not set up (PV,
+# PV selling, DtACI) is simply empty. Needs v2.22.12 or later.
 #
 # How to use:
 #   A. As a dashboard: Settings → Dashboards → Add Dashboard → New
@@ -20,14 +22,15 @@
 # Entities (default names; rename here if yours differ):
 #   sensor.spot_price_predictor_price_forecast
 #       forecast[]: timestamp, consumer_eur_kwh, sell_eur_kwh*, wind, temp,
-#                   solar; week_avg_eur_kwh, week_avg_effective_eur_kwh*
+#                   solar, pv_power_w*; week_avg_eur_kwh, week_avg_effective_eur_kwh*
 #       se1_term and the forecast rows' SE1 fields (SE1 shadow view; see
 #                   the comment above that view)
 #   sensor.spot_price_predictor_spot_electricity_price
 #       timeline[]: published consumer price (spot + margin + transfer +
 #                   tax + VAT), today and, after ~14:00, tomorrow
 #   sensor.spot_price_predictor_spot_electricity_selling_price
-#       timeline[]: published selling price (spot − PV commission)
+#       timeline[]: published selling price (spot − PV commission);
+#                   empty until PV selling is enabled
 #   sensor.spot_price_predictor_duration_forecast
 #       dtaci_* attributes (DtACI view; see the comment above that view)
 #       daily_forecast[]: date, dk_cheap_eur_kwh[24], dk_peak_eur_kwh[24],
@@ -36,8 +39,11 @@
 #       The cost charts plot the DtACI bias-corrected D(k) where it is
 #       published (forecast days whose prices are not yet out) and the
 #       raw D(k) otherwise, matching what Energy Needs Planner plans on.
+#   sensor.spot_price_predictor_pv_power_forecast
+#       this household's PV power now (W); unavailable without PV, which
+#       selects between the PV power and the Finnish irradiance chart
 #   * present only when PV is configured. Without PV those series are
-#     simply empty and the "own price" header shows no value; delete them.
+#     simply empty and the "own price" header shows no value.
 #
 # Honesty rules these views keep:
 #   • The published price and the forecast are separate series. The
@@ -335,84 +341,182 @@ views:
                     .filter(f => f.wind != null)
                     .map(f => [new Date(f.timestamp).getTime(), f.wind]);
 
-          - type: custom:apexcharts-card
-            header:
-              show: true
-              title: Temperature and solar irradiance in Finland (forecast inputs)
-            graph_span: 7d
-            span:
-              start: day
-            now:
-              show: true
-              label: Now
-            apex_config:
-              chart:
-                height: 220
-                toolbar:
-                  show: false
-                zoom:
-                  enabled: false
-              legend:
-                position: top
-                horizontalAlign: left
-              xaxis:
-                tickAmount: 7
-                labels:
-                  formatter: |
-                    EVAL:function (v) {
-                      const d = new Date(v);
-                      return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
-                    }
-              tooltip:
-                shared: true
-                x:
-                  format: ddd dd.MM HH:mm
-            yaxis:
-              - id: temp
-                decimals: 0
+          # With PV set up: this household's own PV power (W), from the PV
+          # forecast sensor given in the settings or SPP's estimate for the
+          # panels. Only one of these two cards is shown at a time: a card
+          # cannot change its axis unit.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.spot_price_predictor_pv_power_forecast
+                state_not: [unavailable, unknown]
+            card:
+                type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Temperature in Finland and your PV power forecast (W)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Now
                 apex_config:
-                  title:
-                    text: Temperature (°C)
-              - id: solar
-                opposite: true
-                min: 0
-                max: ~400
-                decimals: 0
+                  chart:
+                    height: 220
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: temp
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Temperature (°C)
+                  - id: pv
+                    opposite: true
+                    min: 0
+                    decimals: 0
+                    apex_config:
+                      forceNiceScale: true
+                      title:
+                        text: PV power (W)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Temperature (weighted over Finland)
+                    yaxis_id: temp
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: °C
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.temp != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Your PV power, forecast (hourly mean)
+                    yaxis_id: pv
+                    type: area
+                    curve: smooth
+                    color: '#f59e0b'
+                    opacity: 0.3
+                    stroke_width: 2
+                    unit: W
+                    float_precision: 0
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      // null = no forecast for that hour, which is not zero
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.pv_power_w != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.pv_power_w]);
+
+          # Without PV: the Finnish average irradiance (W/m²), a model input.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.spot_price_predictor_pv_power_forecast
+                state: [unavailable, unknown]
+            card:
+                type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Temperature and solar irradiance in Finland (forecast inputs)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Now
                 apex_config:
-                  title:
-                    text: Solar irradiance (W/m²)
-            series:
-              - entity: sensor.spot_price_predictor_price_forecast
-                name: Temperature (weighted over Finland)
-                yaxis_id: temp
-                type: line
-                curve: smooth
-                color: '#2563eb'
-                stroke_width: 2
-                unit: °C
-                show:
-                  legend_value: false
-                extend_to: false
-                data_generator: |
-                  return (entity.attributes.forecast || [])
-                    .filter(f => f.temp != null)
-                    .map(f => [new Date(f.timestamp).getTime(), f.temp]);
-              - entity: sensor.spot_price_predictor_price_forecast
-                name: Solar irradiance (weighted over Finland)
-                yaxis_id: solar
-                type: area
-                curve: smooth
-                color: '#f59e0b'
-                opacity: 0.3
-                stroke_width: 2
-                unit: W/m²
-                show:
-                  legend_value: false
-                extend_to: false
-                data_generator: |
-                  return (entity.attributes.forecast || [])
-                    .filter(f => f.solar != null)
-                    .map(f => [new Date(f.timestamp).getTime(), f.solar]);
+                  chart:
+                    height: 220
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: temp
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Temperature (°C)
+                  - id: solar
+                    opposite: true
+                    min: 0
+                    max: ~400
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Solar irradiance (W/m²)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Temperature (weighted over Finland)
+                    yaxis_id: temp
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: °C
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.temp != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Solar irradiance (weighted over Finland)
+                    yaxis_id: solar
+                    type: area
+                    curve: smooth
+                    color: '#f59e0b'
+                    opacity: 0.3
+                    stroke_width: 2
+                    unit: W/m²
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.solar != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.solar]);
 
   # ── View 2: daily cost by usage duration ─────────────────────────────
   # D(k) = the average price of a day's k cheapest (or priciest) hours:

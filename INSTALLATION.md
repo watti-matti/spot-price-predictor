@@ -2,7 +2,7 @@
 
 Text-only by design — Home Assistant's UI changes faster than screenshots can be maintained, and a stale picture is worse than none.
 
-**Requirements:** Home Assistant with [HACS](https://hacs.xyz). No API keys are needed; every data source the forecast depends on is free and open.
+**Requirements:** Home Assistant with [HACS](https://hacs.xyz). No API keys are required (a free Fingrid key is recommended), and no other integration is needed. Finland only.
 
 ---
 
@@ -44,19 +44,20 @@ Other fields in this step:
 | Field | Default | What it does |
 |---|---|---|
 | `seller_margin` | `0.0` | Your electricity retailer's margin, EUR/kWh. Add it or your consumer prices read low. |
-| `nordpool_entity` | empty | Entity ID of an existing Nordpool integration sensor. Set it to also get realised spot-price sensors alongside the forecast. |
-| `enable_pv_selling` | off | Adds a selling-price sensor. Needs `nordpool_entity`. |
+| `nordpool_entity` | empty | Entity ID of a sensor from the HACS [Nordpool](https://github.com/custom-components/nordpool) integration. Optional: without it, or with Home Assistant's own Nord Pool integration (whose sensors carry no price list), the published prices come from the integration's own hourly source. Set it to get 15-minute prices and tomorrow's prices as soon as they are out. Cents and EUR/MWh are converted. |
+| `nordpool_includes_vat` | off | Turn on if that Nordpool sensor is set to include VAT; otherwise VAT is added twice. |
+| `enable_pv_selling` | off | Fills the selling-price sensor. |
 | `pv_sell_commission` | `0.002` | Your retailer's commission on exported energy, EUR/kWh. |
 
 > **Check `seller_margin` against a real bill.** It is the single most common reason consumer prices look wrong, and the default of 0 is right for almost nobody.
 
 ### Step 3 — Optional APIs
 
-All three can be left alone.
+All three can be left alone; the Fingrid key is worth adding.
 
 | Field | Default | What it does |
 |---|---|---|
-| `fingrid_api_key` | empty | Free key from [data.fingrid.fi](https://data.fingrid.fi). Feeds diagnostics only — **the price forecast does not use it.** |
+| `fingrid_api_key` | empty | Free key from [data.fingrid.fi](https://data.fingrid.fi). **Recommended.** Supplies nuclear availability and installed wind and solar capacity. Without it the forecast works, but its nuclear term stays off. |
 | `enable_neighbor_prices` | on | Swedish and Estonian prices as model inputs. Free, no key. Leave on. |
 | `enable_dtaci_dk` | off | Adaptive confidence bands on the duration curves. Warms up over ~5 days. |
 
@@ -69,10 +70,11 @@ With PV:
 | Field | Default | Notes |
 |---|---|---|
 | `pv_capacity_kwp` | `0` | Your array size. `0` disables all PV outputs. |
+| *(location)* | Home Assistant's | The built-in estimate uses the weather at your Home Assistant location, sent to Open-Meteo rounded to 0.1° (about 10 km). |
 | `pv_tilt_deg` | `45` | Panel tilt. |
 | `pv_azimuth_deg` | `180` | 0 = N, 90 = E, 180 = S, 270 = W. |
 | `pv_system_efficiency` | `0.85` | Lumped DC/AC, soiling and wiring losses. |
-| `pv_external_entity` | empty | Use an existing PV-forecast sensor instead of the internal estimate. |
+| `pv_external_entity` | empty | Use an existing PV-forecast sensor instead of the internal estimate. Days it does not cover use the estimate if `pv_capacity_kwp` is set. |
 | `pv_measured_power_entity` | empty | A live PV power sensor. Enables the intraday nowcast correction. |
 | `pv_export_grid_fee` | `0` | Grid fee on exported energy, on top of the seller commission. |
 
@@ -96,8 +98,9 @@ Submit. The integration creates a device named **Spot Price Predictor**.
 | Duration Forecast | always |
 | Spot Price Forecast FI | always — Nordpool-compatible, drop-in for EMHASS and ApexCharts |
 | Effective Wind Speed | always — diagnostic |
-| Spot Electricity Price | only with `nordpool_entity` |
-| Spot Electricity Selling Price | only with `nordpool_entity` + `enable_pv_selling` |
+| Spot Electricity Price | always — published price |
+| Spot Electricity Selling Price | always — empty until `enable_pv_selling` is on |
+| PV Power Forecast | always — unavailable without PV |
 
 Open **Price Forecast** and check its attributes: `forecast` should hold ~170 hourly rows, each with `spot_eur_mwh` and `consumer_eur_kwh`. If it does, you are running.
 
@@ -105,7 +108,7 @@ The first forecast appears within a few minutes. Bias correction needs a few day
 
 ## 4. Dashboard (optional)
 
-Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with four views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and solar irradiance), **Cost by duration** (D(k) with and without PV), **DtACI** (calibration of the D(k) bands) and **SE1 shadow** (the FI–SE1 term's live score against its switch rule). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
+Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with four views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and your PV power in W, or the Finnish solar irradiance if you have no PV), **Cost by duration** (D(k) with and without PV), **DtACI** (calibration of the D(k) bands) and **SE1 shadow** (the FI–SE1 term's live score against its switch rule). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
 
 ---
 
@@ -131,4 +134,4 @@ HACS notifies you of new releases. Download and restart Home Assistant. Your set
 
 **Forecast stuck or missing** — check **Settings → System → Logs** for `spot_price_predictor`. The integration logs a warning rather than failing hard when an upstream API is unavailable.
 
-**Refit prompt** — if the `pipeline_diagnostics` attribute shows `refit_recommended: true`, the calibrator has seen sustained drift. Call the `spot_price_predictor.retrain_models` service, or wait for the next release; shipped artifacts are refreshed periodically.
+**Refit prompt** — if the `pipeline_diagnostics` attribute shows `refit_recommended: true`, the calibrator has seen sustained drift. Update to the newest release, which carries refreshed models. The `spot_price_predictor.retrain_models` service works only in a full checkout of the project, not in a HACS installation.

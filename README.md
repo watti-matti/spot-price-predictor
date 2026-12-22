@@ -18,11 +18,12 @@
 - **PV-aware risk metric** — daily `pv_aware_cvar95_eur_kwh` reports the expected effective cost in the worst 5 % of joint price+PV scenarios for each forecast day. The headline number a risk-averse scheduler reads to decide which day this week is safest for a discretionary load. Computed via a shared `pv_cost_kernel` library that the downstream thermal optimiser can call with its own per-load schedule for an "achieved" CVaR comparison.
 - **Optional online calibration (DtACI)** — adaptive conformal prediction intervals on the **FI** consumer-price D(k) curves, with per-(direction, k) bias correction. Targets 90 % marginal coverage; warms up over ≈ 5–7 days of reconciled daily updates. Neighbour prices feed the FI model as features; there are no separate cross-border DtACI bundles.
 - **External EMA-profile integration point** — `consumption_profile_entity` reads an external HA-consumption-profiler module's published profile sensor; when unconfigured the integration falls back to a synthetic Finnish-typical baseload calibrated to `annual_consumption_kwh`. Profile provenance (`synthetic_cold_start` / `ema_warm` / `ema_blended`) propagates to the PV-aware CVaR attributes so dashboards can flag low-confidence numbers.
-- **Refit on demand** — the `spot_price_predictor.retrain_models` Home Assistant service refits the L1 seasonal, L2/L3/L4 spike, and (optionally) solar sub-model artifacts and reloads the pipeline without a Home Assistant restart.
+- **Refit on demand** (full checkout only; HACS installations get refreshed models with releases) — the `spot_price_predictor.retrain_models` Home Assistant service refits the L1 seasonal, L2/L3/L4 spike, and (optionally) solar sub-model artifacts and reloads the pipeline without a Home Assistant restart.
 - **All data sources are free.** The integration ships pre-trained artifacts and works out of the box after picking your distribution operator.
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.22.12** — **works on any installation, and shows your own PV power.** The dashboard no longer needs a Nordpool sensor or PV selling, Nordpool prices in any unit are converted, and with PV set up the solar chart shows your own forecast power in W instead of the Finnish average irradiance. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.12.md](docs/RELEASE_NOTES_v2.22.12.md).
 - **v2.22.4** — **the fan chart's refit monitor watches measured coverage.** The hourly drift monitor behind `refit_recommended` was fed the 0.9 band's adaptive level, the same mix-up v2.22.3 fixed on the DtACI card. It now watches the share of the last 720 hours the band actually held, and counts hours rather than daily batches. No model change. See [docs/RELEASE_NOTES_v2.22.4.md](docs/RELEASE_NOTES_v2.22.4.md).
 - **v2.22.3** — **DtACI shows the coverage it actually achieved.** The diagnostics card's "Realized" coverage was really the level the calibrator was aiming for (1 − its current miscoverage rate), so during warm-up it read exactly 90 %. Coverage is now measured: the share of the last (up to) 30 days, once bands are live, on which the actual price statistic fell inside the band. It shows "–" until 7 such days exist. The old figure stays available as the *adaptive level*, labelled as a working parameter. The per-k bars no longer clip values below 70 %. No model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.3.md](docs/RELEASE_NOTES_v2.22.3.md).
 - **v2.22.2** — **the SE1 term gets the whole day's weather.** It was given the weather only from the current hour onward, so it switched itself off from noon to midnight (Helsinki time) and, in the morning, compared against the rest of the day's average instead of the whole day's, as it was trained. It now runs at every hour on the input it was trained on. The SE1 live score restarts from zero, so the four weeks before switching to `on` count from this upgrade. The forecast itself is unchanged. See [docs/RELEASE_NOTES_v2.22.2.md](docs/RELEASE_NOTES_v2.22.2.md).
@@ -158,19 +159,15 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 | `sensor.spot_price_forecast_fi` | Current hour spot forecast (Nordpool-compatible schema) | EUR/kWh |
 | `sensor.spot_price_predictor_duration_forecast` | Today's `dk_cheap_eur_kwh[3]` (mean of cheapest 4 hours) | EUR/kWh |
 | `sensor.spot_price_predictor_effective_wind_speed` | Current hour effective wind speed | m/s |
-
-### Conditional
-
-| Sensor | Created when |
-|---|---|
-| `sensor.spot_price_predictor_spot_electricity_price` | A `nordpool_entity` is configured |
-| `sensor.spot_price_predictor_spot_electricity_selling_price` | A `nordpool_entity` is configured **and** `enable_pv_selling` is on |
+| `sensor.spot_price_predictor_spot_electricity_price` | Published consumer price now | EUR/kWh |
+| `sensor.spot_price_predictor_spot_electricity_selling_price` | Published selling price now; unknown until `enable_pv_selling` is on | EUR/kWh |
+| `sensor.spot_price_predictor_pv_power_forecast` | This household's forecast PV power this hour; unavailable without PV (v2.22.12) | W |
 
 ### Price Forecast — attributes
 
 | Attribute | Type | Description |
 |---|---|---|
-| `forecast` | array[170] | One entry per hour. Keys: `timestamp`, `spot_eur_mwh`, `consumer_eur_kwh`, `wind`, `solar`, `temp`, `P5_eur_mwh`, `P25_eur_mwh`, `P50_eur_mwh`, `P75_eur_mwh`, `P95_eur_mwh`. PV-aware extra keys when enabled: `pv_production_kwh`, `baseload_kwh`, `effective_eur_kwh`, `net_household_cost_eur`, `is_export_hour`, `sell_eur_kwh`. While the FI–SE1 term runs (v2.22.0): `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh`, `fi_without_se1_eur_mwh`; a published hour shows them only as issued. |
+| `forecast` | array[170] | One entry per hour. Keys: `timestamp`, `spot_eur_mwh`, `consumer_eur_kwh`, `wind`, `solar`, `temp`, `P5_eur_mwh`, `P25_eur_mwh`, `P50_eur_mwh`, `P75_eur_mwh`, `P95_eur_mwh`. PV-aware extra keys when enabled: `pv_production_kwh`, `pv_power_w` (hourly mean, W; `null` where no PV forecast covers the hour), `baseload_kwh`, `effective_eur_kwh`, `net_household_cost_eur`, `is_export_hour`, `sell_eur_kwh`. While the FI–SE1 term runs (v2.22.0): `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh`, `fi_without_se1_eur_mwh`; a published hour shows them only as issued. |
 | `se1_term` | dict | v2.22.0 FI–SE1 term: `mode` (off / shadow / on), `applied` (ran this cycle), `reason` (why not), `score` (the daily 06 UTC forecast with and without the term against the published price: `all`, `top` (≥ 123.5 EUR/MWh) and `lead_day_1` … `lead_day_7`, each with `hours`, `mae_without`, `mae_with`, `change_pct`, `bias_without`, `bias_with`). Shown in the SE1 shadow view of [docs/yaml_examples/spp_dashboard.yaml](docs/yaml_examples/spp_dashboard.yaml). |
 | `current_spot_eur_mwh` | float | Spot price for the current hour. |
 | `forecast_hours` | int | Length of the `forecast` array. |
@@ -295,9 +292,9 @@ A sample-week illustration of forecast vs realised is in [studies/results/figure
 | `aggregation` | string | `"capacity-weighted over FI wind regions"`. |
 | `source` | string | `"open-meteo wind_speed_120m"`. |
 
-### Spot Electricity Price / Selling Price (Nordpool, optional)
+### Spot Electricity Price / Selling Price
 
-When a Nordpool entity is configured, the integration also exposes the actual current price (and, if `enable_pv_selling` is on, the selling price = spot − configured commission). These sensors apply the same overhead as the forecast (`spot + seller_margin + transfer + energy_tax) × VAT`) so dashboards can compare forecast vs actual in identical units.
+The published price now and as a `timeline` (and, if `enable_pv_selling` is on, the selling price = spot − configured commission). Prices come from the configured Nordpool entity, converted from its unit; without one, or if it carries no price list, from the hourly prices the integration fetches itself (since v2.22.12). `source_entity` says which. These sensors apply the same overhead as the forecast (`spot + seller_margin + transfer + energy_tax) × VAT`) so dashboards can compare forecast vs actual in identical units.
 
 ## Supported Operators (Finland)
 
@@ -319,7 +316,7 @@ All sources are free; the Fingrid API key is also free (email registration at [d
 
 | Source | API client method | Role in current system |
 |---|---|---|
-| [Open-Meteo](https://open-meteo.com) | `fetch_weather()`, `fetch_neighbour_wind()` | Wind (120 m), solar (GHI), temperature — **driving inputs of the L2 Ridge** — and, since v2.21.0, wind and temperature at 15 Swedish and Estonian wind sites in one request. |
+| [Open-Meteo](https://open-meteo.com) | `fetch_weather()`, `fetch_neighbour_wind()`, `fetch_home_irradiance()` | Wind (120 m), solar (GHI), temperature — **driving inputs of the L2 Ridge** — and, since v2.21.0, wind and temperature at 15 Swedish and Estonian wind sites in one request. |
 | [Open-Meteo Historical](https://historical-forecast-api.open-meteo.com) | — | Used by the retraining scripts (not by inference). |
 | [Sahkotin](https://sahkotin.fi) | `fetch_spot_prices()`, `fetch_spot_prices_historical()` | FI Nord Pool spot (current + last 2 days). Feeds the actual-D(k) prepend for past days; feeds the legacy duration model. |
 | [elprisetjustnu.se](https://www.elprisetjustnu.se) | `fetch_neighbor_prices()` | SE1, SE3 day-ahead spot — duration model input only, not in the spot-pipeline features. |
@@ -342,15 +339,16 @@ Key options:
 | `custom_vat` | 1.255 | VAT multiplier. |
 | `custom_energy_tax` | 0.02325 EUR/kWh | Class I (2026). |
 | `seller_margin` | 0.0 EUR/kWh | Set from your electricity contract. |
-| `nordpool_entity` | "" | Linking your Nordpool integration enables the optional actual-price sensors. |
-| `enable_pv_selling` | false | Enables the selling-price sensor when a Nordpool entity is linked. |
+| `nordpool_entity` | "" | Optional HACS Nordpool sensor: 15-minute published prices, updated as soon as they are out. |
+| `nordpool_includes_vat` | false | Set if that sensor's prices already include VAT. |
+| `enable_pv_selling` | false | Fills the selling-price sensor. |
 | `pv_sell_commission` | 0.002 EUR/kWh | Used by the selling-price sensor and by the PV-aware effective price. |
 | `fingrid_api_key` | "" | Free key from data.fingrid.fi. Enables Fingrid data fetches for the duration model and the solar sub-model retraining. |
 | `enable_neighbor_prices` | true | Toggles SE1/SE3/EE fetches. |
 | `enable_dtaci_dk` | false | Enables the per-(direction, k) DtACI calibration on the D(k) curves. |
 | `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast; the calibrators cold-start once). |
 | `pv_capacity_kwp` | 0.0 | 0 disables PV-aware outputs. |
-| `pv_tilt_deg` / `pv_azimuth_deg` / `pv_system_efficiency` | 45 / 180 / 0.85 | Internal PV estimator parameters. |
+| `pv_tilt_deg` / `pv_azimuth_deg` / `pv_system_efficiency` | 45 / 180 / 0.85 | Internal PV estimator parameters. Irradiance is fetched for Home Assistant's location, rounded to 0.1°. |
 | `pv_external_entity` | "" | Optional HA sensor to override the internal PV estimate. Supported attribute conventions: `forecast` (list[dict]), `wh_hours` (dict), `watts` (dict), `irradiance` (list). |
 | `pv_export_grid_fee` | 0 EUR/kWh | Extra fee on exported energy. |
 | `annual_consumption_kwh` | 12 000 | Typical total annual household demand from the bill. Drives the baseload via a Finnish monthly seasonal profile. |

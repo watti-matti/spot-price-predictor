@@ -183,6 +183,39 @@ class SpotPriceApiClient:
                       len(result), len(location_data), len(FINLAND_LOCATIONS))
         return result
 
+    async def fetch_home_irradiance(
+        self, latitude: float, longitude: float,
+        tilt_deg: float, azimuth_deg: float,
+    ) -> dict[datetime, float]:
+        """Irradiance on the user's own panels: UTC hour start -> W/m2.
+
+        v2.22.12. The national average in `fetch_weather` is a model input;
+        it says little about one roof. Coordinates are rounded to 0.1 degree
+        (about 10 km): enough for weather, and the exact address stays home.
+        `azimuth_deg` is 0 = N ... 180 = S; Open-Meteo counts from south.
+        Its hourly mean covers the PRECEDING hour, hence the shift.
+        """
+        params = {
+            "latitude": round(float(latitude), 1),
+            "longitude": round(float(longitude), 1),
+            "hourly": "global_tilted_irradiance",
+            "tilt": float(tilt_deg),
+            "azimuth": (float(azimuth_deg) % 360.0) - 180.0,
+            "forecast_days": 9,
+            "timezone": "UTC",
+        }
+        async with self._session.get(API_OPENMETEO_FORECAST, params=params) as resp:
+            resp.raise_for_status()
+            hourly = (await resp.json()).get("hourly", {})
+        out: dict[datetime, float] = {}
+        for ts, val in zip(hourly.get("time", []),
+                           hourly.get("global_tilted_irradiance", [])):
+            if val is None:
+                continue
+            hour = datetime.fromisoformat(str(ts)).replace(tzinfo=timezone.utc)
+            out[hour - timedelta(hours=1)] = float(val)
+        return out
+
     async def fetch_neighbour_wind(
         self, areas: dict[str, list[dict[str, float]]], past_days: int = 0,
     ) -> dict[str, Any]:

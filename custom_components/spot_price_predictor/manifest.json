@@ -4,11 +4,16 @@
   "codeowners": [
     "@watti-matti"
   ],
+  "after_dependencies": [
+    "recorder"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/watti-matti/spot-price-predictor",
   "issue_tracker": "https://github.com/watti-matti/spot-price-predictor/issues",
-  "requirements": [],
-  "version": "2.22.11",
+  "requirements": [
+    "numpy>=1.24"
+  ],
+  "version": "2.22.12",
   "iot_class": "cloud_polling",
   "integration_type": "service"
 }

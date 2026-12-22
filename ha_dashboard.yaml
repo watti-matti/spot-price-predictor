@@ -2,9 +2,8 @@
 # Home Assistant Dashboard — Spot Price Predictor
 # ============================================================
 #
-# Prerequisites (install via HACS Frontend):
+# Prerequisite (install via HACS Frontend):
 #   - apexcharts-card (https://github.com/RomRider/apexcharts-card)
-#   - mushroom (https://github.com/piitaya/lovelace-mushroom)
 #
 # Sensors used:
 #   - sensor.spot_price_predictor_price_forecast
@@ -36,33 +35,25 @@ views:
       - title: ""
         cards:
 
-          # ── Current price + D(4) chips ──
-          - type: custom:mushroom-chips-card
-            chips:
-              - type: template
-                entity: sensor.spot_price_predictor_price_forecast
-                icon: mdi:flash
-                icon_color: |-
-                  {% set p = states('sensor.spot_price_predictor_price_forecast') | float(0) * 100 %}
-                  {% if p < 8 %}green
-                  {% elif p < 15 %}amber
-                  {% else %}red{% endif %}
-                content: >-
-                  Now {{ (states('sensor.spot_price_predictor_price_forecast') | float(0) * 100) | round(1) }} c/kWh
-                tap_action:
-                  action: more-info
-              - type: template
-                entity: sensor.spot_price_predictor_duration_forecast
-                icon: mdi:chart-timeline-variant-shimmer
-                icon_color: teal
-                content: >-
-                  D(4) {{ (states('sensor.spot_price_predictor_duration_forecast') | float(0) * 100) | round(1) }} c/kWh
-              - type: template
-                entity: sensor.spot_price_predictor_price_forecast
-                icon: mdi:chart-box-outline
-                icon_color: cyan
-                content: >-
-                  Week {{ (state_attr('sensor.spot_price_predictor_price_forecast', 'week_avg_eur_kwh') | float(0) * 100) | round(1) }}
+          # ── Current price, today's D(k), week and data status ──
+          - type: markdown
+            content: |
+              {%- set p = "sensor.spot_price_predictor_price_forecast" %}
+              {%- set q = "sensor.spot_price_predictor_duration_forecast" %}
+              {%- macro c(v) %}{{ (v * 100) | round(1) if v is number else "–" }}{% endmacro %}
+              {%- set days = state_attr(q, "daily_forecast") or [] %}
+              {%- set dk = (days[0].dk_cheap_corrected_eur_kwh or days[0].dk_cheap_eur_kwh) if days else none %}
+              {%- set spot = state_attr(p, "current_spot_eur_mwh") %}
+              ## {{ c(states(p) | float(none)) }} c/kWh now
+              Spot {{ spot | round(1) if spot is number else "–" }} EUR/MWh · {{ state_attr(p, "operator") or "–" }}
+
+              | Cheapest hours today | 1 h | 4 h | 8 h | 24 h |
+              |---|--:|--:|--:|--:|
+              | c/kWh | {{ c(dk[0]) if dk else "–" }} | {{ c(dk[3]) if dk else "–" }} | {{ c(dk[7]) if dk else "–" }} | {{ c(dk[23]) if dk else "–" }} |
+
+              **Week:** min {{ c(state_attr(p, "week_min_eur_kwh")) }} · average {{ c(state_attr(p, "week_avg_eur_kwh")) }} · max {{ c(state_attr(p, "week_max_eur_kwh")) }} c/kWh
+
+              <small>{{ state_attr(p, "data_sources_active") or "no data yet" }} · {{ state_attr(p, "forecast_hours") or 0 }} h{% if state_attr(p, "stale") %} · ⚠️ stale, {{ state_attr(p, "data_age_minutes") }} min old{% endif %}</small>
 
           # ── Consumer price forecast — 48h bar chart ──
           - type: custom:apexcharts-card
@@ -165,29 +156,6 @@ views:
       - title: ""
         cards:
 
-          # ── Today's D(k) summary ──
-          - type: custom:mushroom-template-card
-            entity: sensor.spot_price_predictor_duration_forecast
-            icon: mdi:chart-timeline-variant-shimmer
-            icon_color: |-
-              {% set p = states('sensor.spot_price_predictor_duration_forecast') | float(0) * 100 %}
-              {% if p < 8 %}green
-              {% elif p < 15 %}amber
-              {% else %}red{% endif %}
-            primary: >-
-              D(4) {{ (states('sensor.spot_price_predictor_duration_forecast') | float(0) * 100) | round(1) }} c/kWh
-            secondary: >-
-              {% set dk = state_attr('sensor.spot_price_predictor_duration_forecast', 'daily_forecast') %}
-              {% if dk and dk | length > 0 %}
-              {% set c = dk[0].dk_cheap_corrected_eur_kwh or dk[0].dk_cheap_eur_kwh %}
-              D(1) {{ (c[0] * 100) | round(1) }}
-              · D(8) {{ (c[7] * 100) | round(1) }}
-              · D(24) {{ (c[23] * 100) | round(1) }} c/kWh
-              {% endif %}
-            layout: horizontal
-            tap_action:
-              action: more-info
-
           # ── 7-Day D(k) forecast — multi-line chart ──
           # D(k) = average consumer price for cheapest k hours per day
           - type: custom:apexcharts-card
@@ -264,57 +232,3 @@ views:
                   const dk = entity.attributes.daily_forecast;
                   if (!dk) return [];
                   return dk.map((d) => [new Date(d.date + 'T12:00:00').getTime(), (d.dk_cheap_corrected_eur_kwh || d.dk_cheap_eur_kwh)[23] * 100]);
-
-          # ── Week price range ──
-          - type: custom:mushroom-template-card
-            entity: sensor.spot_price_predictor_price_forecast
-            icon: mdi:calendar-week
-            icon_color: cyan
-            primary: "Week forecast"
-            secondary: >-
-              Min {{ (state_attr('sensor.spot_price_predictor_price_forecast', 'week_min_eur_kwh') | float(0) * 100) | round(1) }}
-              · Avg {{ (state_attr('sensor.spot_price_predictor_price_forecast', 'week_avg_eur_kwh') | float(0) * 100) | round(1) }}
-              · Max {{ (state_attr('sensor.spot_price_predictor_price_forecast', 'week_max_eur_kwh') | float(0) * 100) | round(1) }} c/kWh
-            layout: horizontal
-            tap_action:
-              action: more-info
-
-          # ── Current consumer price ──
-          - type: custom:mushroom-template-card
-            entity: sensor.spot_price_predictor_price_forecast
-            icon: mdi:flash
-            icon_color: |-
-              {% set p = states('sensor.spot_price_predictor_price_forecast') | float(0) * 100 %}
-              {% if p < 8 %}green
-              {% elif p < 15 %}amber
-              {% else %}red{% endif %}
-            primary: >-
-              {{ (states('sensor.spot_price_predictor_price_forecast') | float(0) * 100) | round(2) }} c/kWh
-            secondary: >-
-              Spot {{ state_attr('sensor.spot_price_predictor_price_forecast', 'current_spot_eur_mwh') | round(1) }} EUR/MWh
-              · {{ state_attr('sensor.spot_price_predictor_price_forecast', 'operator') }}
-            layout: horizontal
-            tap_action:
-              action: more-info
-
-          # ── Data status ──
-          - type: custom:mushroom-template-card
-            entity: sensor.spot_price_predictor_price_forecast
-            icon: mdi:information-outline
-            icon_color: |-
-              {% if state_attr('sensor.spot_price_predictor_price_forecast', 'stale') %}
-                red
-              {% else %}
-                green
-              {% endif %}
-            primary: "Forecast status"
-            secondary: >-
-              {{ state_attr('sensor.spot_price_predictor_price_forecast', 'data_sources_active') }}
-              · {{ state_attr('sensor.spot_price_predictor_price_forecast', 'forecast_hours') }}h
-              · {{ state_attr('sensor.spot_price_predictor_duration_forecast', 'forecast_days') }}d D(k)
-              {% if state_attr('sensor.spot_price_predictor_price_forecast', 'stale') %}
-                · Stale ({{ state_attr('sensor.spot_price_predictor_price_forecast', 'data_age_minutes') }} min)
-              {% endif %}
-            layout: horizontal
-            tap_action:
-              action: more-info

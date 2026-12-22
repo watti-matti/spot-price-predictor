@@ -25,6 +25,10 @@ CONF_SELLER_MARGIN = "seller_margin"
 # Default seller margin (EUR/kWh, excl. VAT)
 DEFAULT_SELLER_MARGIN = 0.0
 CONF_NORDPOOL_ENTITY = "nordpool_entity"
+# v2.22.12: the Nordpool sensor's prices already include VAT (its own
+# setting). Not visible in its attributes, so the user has to say so.
+CONF_NORDPOOL_INCLUDES_VAT = "nordpool_includes_vat"
+DEFAULT_NORDPOOL_INCLUDES_VAT = False
 CONF_ENABLE_PV_SELLING = "enable_pv_selling"
 CONF_PV_SELL_COMMISSION = "pv_sell_commission"
 
