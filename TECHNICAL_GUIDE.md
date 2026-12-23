@@ -163,9 +163,9 @@ Two invariants the runtime enforces:
 
 ### Known prices and what the calibrators learn from (v2.20.2, v2.20.3)
 
-**The forecast fields of every row always hold a forecast** (v2.20.3). For an hour whose day-ahead price is published, they hold the forecast **as issued before publication**: the last forecast made while that hour was still unknown, kept in a persisted ledger (`known_prices.IssuedForecastLedger`, `.storage/<domain>_issued_forecast.json`, 72 h of past hours). That's `forecast_origin: "issued"`, with `forecast_issued_at`. If no issued value was kept, for example right after installation, the row shows the forecast recomputed after publication, flagged `forecast_origin: "recomputed"`. The published price goes in separate fields: `published_spot_eur_mwh`, `published_consumer_eur_kwh`, `published_sell_eur_kwh`, with `price_source: "published"`. Nothing is blended or replaced, so the model's errors stay visible next to the real price. (v2.20.2 replaced the forecast with the published price, which hid them; that was reverted.)
+**The forecast fields of every row always hold a forecast** (v2.20.3). For an hour whose day-ahead price is published, they hold the forecast **as issued before publication**: the last forecast made while that hour was still unknown, kept in a persisted ledger (`known_prices.IssuedForecastLedger`, `.storage/<domain>_issued_forecast.json`, 72 h of past hours). That's `forecast_origin: "issued"`, with `forecast_issued_at`. If no issued value was kept, for example right after installation, the row shows the forecast recomputed after publication, flagged `forecast_origin: "recomputed"`. The published price goes in separate fields: `published_spot_eur_mwh`, `published_consumer_eur_kwh`, `published_sell_eur_kwh` and, with PV, `published_effective_eur_kwh`, with `price_source: "published"`. Nothing is blended or replaced, so the model's errors stay visible next to the real price. (v2.20.2 replaced the forecast with the published price, which hid them; that was reverted.)
 
-Day-level decision quantities use the published price where it exists, and the day entry says so with `prices_published`: the D(k) curves and the CVaR. The lookup is `known_prices.py`.
+Day-level decision quantities use the published price where it exists, and the day entry says so with `prices_published`: the D(k) curves, grid and PV-aware, and the CVaR. An hour can be published before its day is: a Finnish day's 00–01 hour comes with the previous CET delivery day. The lookup is `known_prices.py`.
 
 The calibrators learn only from forecasts made **before** the answer was known:
 
@@ -234,7 +234,7 @@ m_h        = from_pv · s_h + from_grid · b_h
 
 `m_h` is bounded analytically in `[s_h, b_h]`, captures self-consumption gain when surplus ≥ 1 kWh, and propagates negative spot prices through to `effective_eur_kwh` (rare but real).
 
-The duration sensor then computes parallel `dk_cheap_pv_eur_kwh[24]` / `dk_peak_pv_eur_kwh[24]` arrays from the sorted hourly `effective_eur_kwh` per day.
+The duration sensor then computes parallel `dk_cheap_pv_eur_kwh[24]` / `dk_peak_pv_eur_kwh[24]` arrays from the sorted hourly PV-aware prices per day: `published_effective_eur_kwh` where the hour is published, else `effective_eur_kwh`. Without PV production they equal the grid curves.
 
 ### PV input modes
 

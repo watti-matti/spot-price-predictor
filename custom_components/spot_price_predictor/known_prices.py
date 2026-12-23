@@ -100,6 +100,13 @@ ISSUED_SCHEMA_VERSION = 1
 ISSUED_KEEP_HOURS = 72          # keep 3 days of past hours for charts
 
 
+def decision_effective_eur_kwh(row: dict[str, Any]) -> float | None:
+    """The PV-aware price of a forecast row for decisions: from the published
+    price where there is one, else from the forecast. None without PV."""
+    value = row.get("published_effective_eur_kwh")
+    return row.get("effective_eur_kwh") if value is None else value
+
+
 def shown_forecast(current: dict[str, float],
                    kept: dict[str, Any] | None) -> tuple[dict[str, float], bool]:
     """The forecast fields to show for an hour whose price is PUBLISHED.

@@ -190,7 +190,7 @@ Menneille päiville sama laskenta tehdään toteutuneista Sähkötin-hinnoista j
 
 ## PV-tietoinen tehollinen hinta (valinnainen)
 
-Kun `pv_capacity_kwp > 0` tai ulkoinen PV-ennuste-entiteetti on määritetty, jokainen ennustetunti saa kentän `effective_eur_kwh` — yhden lisä-kWh:n rajakustannus, kun oma PV-tuotanto otetaan huomioon. **Itse käytetty PV lasketaan ilmaiseksi** (ei spot-, siirto- eikä verokomponenttia): `effective_eur_kwh` on vähintään `0` silloin, kun ylijäämä-PV riittää kattamaan lisäkuorman, ja menee negatiiviseksi vain negatiivisilla myyntihinnoilla.
+Kun `pv_capacity_kwp > 0` tai ulkoinen PV-ennuste-entiteetti on määritetty, jokainen ennustetunti saa kentän `effective_eur_kwh` — yhden lisä-kWh:n rajakustannus, kun oma PV-tuotanto otetaan huomioon. **Itse käytetty PV lasketaan ilmaiseksi** (ei spot-, siirto- eikä verokomponenttia): `effective_eur_kwh` on vähintään `0` silloin, kun ylijäämä-PV riittää kattamaan lisäkuorman, ja menee negatiiviseksi vain negatiivisilla myyntihinnoilla. Kun tunnin hinta on julkaistu, sama laskettuna julkaistusta hinnasta on kentässä `published_effective_eur_kwh`, ja PV-tietoiset D(k)-käyrät käyttävät sitä.
 
 ## DtACI-kalibrointi (valinnainen)
 
