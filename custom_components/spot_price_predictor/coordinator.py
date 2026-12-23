@@ -1227,7 +1227,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
 
         by_date: dict[str, list[float]] = {}
         for r in rows.values():
-            m = r.get("effective_eur_kwh")
+            m = _kp.decision_effective_eur_kwh(r)
             if m is None:
                 continue
             try:
@@ -2516,8 +2516,18 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 try:
                     pub_consumer = self._spot_to_consumer_eur_kwh(float(known), is_night)
                     f["published_consumer_eur_kwh"] = round(pub_consumer, 4)
-                    f["published_sell_eur_kwh"] = round(
-                        self._spot_to_sell_eur_kwh(float(known)), 4)
+                    pub_sell = self._spot_to_sell_eur_kwh(float(known))
+                    f["published_sell_eur_kwh"] = round(pub_sell, 4)
+                    if self._pv_enabled and "effective_eur_kwh" in f:
+                        f["published_effective_eur_kwh"] = round(
+                            marginal_effective_eur_kwh(
+                                buy_eur_kwh=pub_consumer,
+                                sell_eur_kwh=pub_sell,
+                                pv_kwh=float(f.get("pv_production_kwh", 0.0)),
+                                baseload_kwh=float(f.get("baseload_kwh", 0.0)),
+                            ),
+                            4,
+                        )
                     day_consumer = pub_consumer
                 except Exception:
                     pass
@@ -2877,8 +2887,9 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             }
 
             # ── Phase 1 PV-aware D(k) cheap/peak ────────────────────
-            # Computed directly from the 24 hourly `effective_eur_kwh`
-            # (marginal cost) values for this date in the hourly forecast.
+            # Computed directly from the 24 hourly PV-aware marginal costs
+            # for this date in the hourly forecast: from the published price
+            # where there is one, like the grid D(k), else the forecast.
             # This bypasses the duration model intermediate — order
             # statistics over m_h are mathematically clean (Theorem in
             # TECHNICAL_GUIDE) and bounded in [s_h, b_h] per hour.
@@ -2887,7 +2898,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
                 for h in day_hours:
                     idx = h["forecast_idx"]
                     if idx < len(forecast):
-                        m_val = forecast[idx].get("effective_eur_kwh")
+                        m_val = _kp.decision_effective_eur_kwh(forecast[idx])
                         if m_val is not None:
                             day_effectives.append(float(m_val))
                 if len(day_effectives) == 24:
