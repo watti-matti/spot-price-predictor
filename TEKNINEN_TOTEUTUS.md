@@ -110,7 +110,7 @@ FI = R + (b0 + b1 · lead/168) · logistic((15 − (R − S1)) / 10) · (S1 − 
 
   NO4-hinnat ja vesivarastot jätettiin pois, koska niille ei ole lähdettä integraatiossa.
 - **Termi lisätään** tuntikohtaisen harhakorjauksen jälkeen ja ennen viuhkaa.
-- **Asetus `se1_term`:** `off` / `shadow` / `on`, oletuksena `shadow`. Varjotilassa termi lasketaan, näytetään ennusteen rinnalla ja pisteytetään julkaistuja hintoja vastaan (attribuutti `se1_term`), mutta julkaistu ennuste ei muutu.
+- **Asetus `se1_term`:** `off` / `shadow` / `on`, oletuksena `on` (v2.23.0 alkaen; aiemmin `shadow`). Varjotilassa termi lasketaan, näytetään ennusteen rinnalla ja pisteytetään julkaistuja hintoja vastaan (attribuutti `se1_term`), mutta julkaistu ennuste ei muutu.
 - **Tutkimustulos** (holdout 2025-07 … 2026-11, tuotantoennustetta vastaan):
   - kaikki tunnit −5,1 % (t 7,6), talvi −4,6 %
   - jokainen ennustepäivä 4–8 % parempi

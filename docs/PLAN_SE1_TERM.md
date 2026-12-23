@@ -124,7 +124,7 @@
   - When prices are published, it sums the absolute errors by lead day and for hours at or above 123.5 EUR/MWh (the study's top-10 % level).
   - The state is in `.storage/spot_price_predictor_se1_shadow.json`.
 - **Where it shows:** the price forecast sensor attribute `se1_term` gives the mode, whether the term ran this cycle, the reason if not, and the live score. The same values appear in `pipeline_diagnostics`.
-- **Options:** `se1_term` is off / shadow / on (default shadow), in English and Finnish. Saving reloads the entry.
+- **Options:** `se1_term` is off / shadow / on (default shadow until v2.23.0, then on), in English and Finnish. Saving reloads the entry.
 - The existing per-lead price verifier (the CVaR input) is unchanged; the shadow score is separate.
 - **Tests:** `tests/test_se1_shadow.py`.
 
