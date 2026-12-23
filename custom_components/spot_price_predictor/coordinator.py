@@ -256,7 +256,8 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         # and the fan-chart calibrator. Key: UTC hour "YYYY-MM-DDTHH:00";
         # value: pre-correction pipeline mean (EUR/MWh). Only hours beyond
         # the known-price horizon at forecast time are recorded; each is
-        # fed once and removed. Pruned to 14 days.
+        # fed once and removed. Pruned to 14 days. The pipeline saves it
+        # with the calibrators, so it is the pipeline's own dict.
         self._bias_forecast_history: dict[str, float] = {}
 
         # v2.14.0 — learned per-lead-time price-forecast uncertainty.
@@ -331,6 +332,7 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             self._pipeline = Pipeline(data_dir=data_dir,
                                        storage_dir=storage_dir,
                                        se1_mode=self.se1_mode)
+            self._bias_forecast_history = self._pipeline.pending_forecasts
             _LOGGER.info(
                 "Prediction pipeline ready (Ridge β shape %s, AR(1) φ=%.3f)",
                 self._pipeline._ridge_coef.shape,
@@ -1289,10 +1291,11 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             self._dtaci_state_dir = base
             # The key includes the calibration protocol (v2.20.2), so state
             # learned from post-publication forecasts is discarded once.
+            # An unknown model (None) discards nothing.
+            model = self._pipeline.model_fingerprint if self._pipeline else None
             self._dtaci_cold_started_at = discard_bundles_if_model_changed(
                 base,
-                (f"{self._pipeline.model_fingerprint}|{_kp.CALIBRATION_PROTOCOL}"
-                 if self._pipeline else None),
+                f"{model}|{_kp.CALIBRATION_PROTOCOL}" if model else None,
             )
             for zone in DTACI_ZONES:
                 path = base / f"dtaci_dk_{zone}.json"
@@ -1416,7 +1419,10 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
         `source == "actual"`) can pair the forecast with the realised D(i).
         Pruned to the last 14 days to bound memory.
         """
-        for d in duration_forecast:
+        # Without the model's files the forecast is another model's, and its
+        # error must not be learned as this one's.
+        known_model = self._pipeline is not None and self._pipeline.model_fingerprint
+        for d in duration_forecast if known_model else ():
             if d.get("source") != "forecast":
                 continue
             date_str = d.get("date")

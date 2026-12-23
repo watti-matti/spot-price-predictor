@@ -300,7 +300,10 @@ def _register_services(hass: HomeAssistant) -> None:
                 storage_dir = Path(
                     hass.config.path(".storage", "spot_price_predictor_pipeline"))
                 coordinator._pipeline = Pipeline(
-                    data_dir=data_dir, storage_dir=storage_dir)
+                    data_dir=data_dir, storage_dir=storage_dir,
+                    se1_mode=coordinator.se1_mode)
+                coordinator._bias_forecast_history = (
+                    coordinator._pipeline.pending_forecasts)
                 await coordinator.async_request_refresh()
                 reloaded += 1
             except Exception as e:
