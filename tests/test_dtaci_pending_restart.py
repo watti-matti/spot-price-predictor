@@ -64,7 +64,10 @@ def _start(config_dir: Path, published: set[str], model: str = "model-a"):
     c = SimpleNamespace(
         hass=SimpleNamespace(config=SimpleNamespace(
             path=lambda *p: str(config_dir.joinpath(*p)))),
-        _pipeline=SimpleNamespace(model_fingerprint=model),
+        _pipeline=SimpleNamespace(
+            model_fingerprint=model,
+            calibration_keys={model.removesuffix("+se1"),
+                              model.removesuffix("+se1") + "+se1"} if model else None),
         _published_local_dates=set(published),
         _dk_forecast_history={}, _dk_reconciled_dates=set(),
         _dtaci_bundles={}, _dtaci_state_dir=None,
@@ -202,3 +205,34 @@ def test_an_unknown_model_neither_resets_nor_teaches(tmp_path: Path):
     M["_dtaci_save"](broken)
 
     assert _updates(_start(tmp_path, published=set())) == 1
+
+
+def test_switching_the_se1_term_back_restores_the_scored_days(tmp_path: Path):
+    rng = random.Random(5)
+    day = _day()
+    cheap, peak = _synth_dk(rng)
+
+    def score(c, n):
+        for i in range(n):
+            c._dk_reconciled_dates.clear()
+            M["_dtaci_record_forecasts"](c, [_entry(day, "forecast", cheap, peak)])
+            M["_dtaci_reconcile_actuals"](c, [_entry(day, "actual", cheap, peak)])
+        M["_dtaci_save"](c)
+    shadow = _start(tmp_path, published=set())
+    assert shadow._dtaci_cold_started_at is None
+    score(shadow, 5)
+
+    on = _start(tmp_path, published=set(), model="model-a+se1")
+    assert _updates(on) == 0 and on._dtaci_cold_started_at and not on._dk_reconciled_dates
+    score(on, 2)
+
+    back = _start(tmp_path, published=set())
+    assert _updates(back) == 5 and back._dtaci_cold_started_at is None
+    assert ("fi", day) in back._dk_reconciled_dates
+    again = _start(tmp_path, published=set(), model="model-a+se1")
+    assert _updates(again) == 2
+    assert again._dtaci_cold_started_at == on._dtaci_cold_started_at
+
+    # A new model starts all of them again.
+    assert _updates(_start(tmp_path, published=set(), model="model-b")) == 0
+    assert _updates(_start(tmp_path, published=set())) == 0

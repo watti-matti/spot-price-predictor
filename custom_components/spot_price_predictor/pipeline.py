@@ -58,6 +58,7 @@ from . import solar_clear_sky as _scs
 from . import price_floor as _pf
 from . import hourly_calibration as _hc
 from . import se1_term as _se1
+from . import calibration_store as _cs
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -463,14 +464,36 @@ class Pipeline:
 
     # ── Model-change invalidation ─────────────────────────────────
 
-    def _compute_model_fingerprint(self) -> str | None:
+    @property
+    def calibration_keys(self) -> frozenset[str] | None:
+        """Every fingerprint this model can have, one per effect of the SE1
+        setting. Their calibration is kept while another is in use. None
+        when a model file cannot be read, so the keys are not known."""
+        art = self._se1
+        if art is None and self._se1_mode == "off":
+            try:
+                art = self._load_json(self._data_dir / SE1_ARTIFACT)
+                _se1.validate(art)
+            except Exception:                            # noqa: BLE001
+                art = None
+        if art is None or self._model_fingerprint is None:
+            return None
+        return frozenset({self._compute_model_fingerprint({}),
+                          self._compute_model_fingerprint(art)})
+
+    def _compute_model_fingerprint(self, se1: dict | None = None) -> str | None:
         """Stable digest of everything the calibrators are calibrated
         AGAINST: the L2 feature set and coefficients, the AR(1) term, and
         the L1 seasonal components. Never the integration's version: a
         release that ships the same model keeps what was learned.
 
+        `se1`: the SE1 artifact to assume in use, {} for none. Default: as
+        the setting has it.
+
         None when a model file is missing or unreadable. That says nothing
         about the model having changed, so nothing is discarded."""
+        if se1 is None:
+            se1 = self._se1 if self.se1_mode == "on" else {}
         if not self._spike_artifact or not self._seasonal_artifact:
             return None
         payload = json.dumps({
@@ -487,14 +510,15 @@ class Pipeline:
                else {}),
             # v2.22.0: the SE1 term changes the published forecast only
             # when it is on; shadow mode leaves the fingerprint unchanged.
-            **({"se1": {"model": self._se1["model"], "gate": self._se1["gate"]}}
-               if self.se1_mode == "on" else {}),
+            **({"se1": {"model": se1["model"], "gate": se1["gate"]}} if se1 else {}),
         }, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def _discard_state_if_model_changed(self) -> bool:
-        """Delete persisted calibrator state when it was learned against a
-        DIFFERENT model, and report whether anything was discarded.
+        """Take persisted calibrator state out of use when it was learned
+        against a DIFFERENT model, and report whether the calibrators start
+        from nothing. State of the same model with another SE1 setting is
+        kept, and restored when the setting is changed back.
 
         The bias corrector and the DtACI fan chart learn *this* model's
         error. After a retrain those corrections describe a model that no
@@ -538,25 +562,23 @@ class Pipeline:
             return False
 
         if previous == self._model_fingerprint:
+            _cs.restore(self._storage_dir, previous)
             return False
 
-        discarded = []
-        for f in _CALIBRATOR_STATE_FILES:
-            p = self._storage_dir / f
-            if p.exists():
-                try:
-                    p.unlink()
-                    discarded.append(f)
-                except OSError as e:
-                    _LOGGER.warning("pipeline:could not discard %s (%s)", p, e)
-        _LOGGER.info(
-            "pipeline:model changed (%s -> %s); cold-starting calibrators, "
-            "discarded %s. Bias correction resumes once each hour bin "
-            "re-warms (~14 days).",
-            previous or "none", self._model_fingerprint,
-            ", ".join(discarded) or "nothing",
-        )
+        kept = _cs.switch(self._storage_dir, _CALIBRATOR_STATE_FILES,
+                          {"model_fingerprint": previous},
+                          self._model_fingerprint, self.calibration_keys)
         self._write_fingerprint()
+        if kept:
+            _cs.restore(self._storage_dir, self._model_fingerprint)
+            _LOGGER.info("pipeline:SE1 setting changed; its earlier "
+                         "calibration is back in use")
+            return False
+        _LOGGER.info(
+            "pipeline:model changed (%s -> %s); cold-starting calibrators. "
+            "Bias correction resumes once each hour bin re-warms (~14 days).",
+            previous or "none", self._model_fingerprint,
+        )
         return True
 
     def _write_fingerprint(self) -> None:

@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.22.15** — **changing the SE1 setting keeps the calibration.** `on` and `shadow`/`off` have a calibration history each, and switching back restores the earlier one. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.15.md](docs/RELEASE_NOTES_v2.22.15.md).
 - **v2.22.14** — **a restart loses no learned history.** A model file that cannot be read at startup no longer resets DtACI, and hourly forecasts waiting for their price are kept over a restart. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.14.md](docs/RELEASE_NOTES_v2.22.14.md).
 - **v2.22.13** — **PV-aware prices use the published price.** With PV set up, the PV-aware price curves were built from the forecast even for hours already published; they now use the published price there, as the curves without PV do. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.13.md](docs/RELEASE_NOTES_v2.22.13.md).
 - **v2.22.12** — **works on any installation, and shows your own PV power.** The dashboard no longer needs a Nordpool sensor or PV selling, Nordpool prices in any unit are converted, and with PV set up the solar chart shows your own forecast power in W instead of the Finnish average irradiance. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.12.md](docs/RELEASE_NOTES_v2.22.12.md).
@@ -348,7 +349,7 @@ Key options:
 | `fingrid_api_key` | "" | Free key from data.fingrid.fi. Enables Fingrid data fetches for the duration model and the solar sub-model retraining. |
 | `enable_neighbor_prices` | true | Toggles SE1/SE3/EE fetches. |
 | `enable_dtaci_dk` | false | Enables the per-(direction, k) DtACI calibration on the D(k) curves. |
-| `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast; the calibrators cold-start once). |
+| `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast). `on` and `shadow`/`off` have a calibration history each: the first switch to `on` starts a new one, and switching back restores the old one. |
 | `pv_capacity_kwp` | 0.0 | 0 disables PV-aware outputs. |
 | `pv_tilt_deg` / `pv_azimuth_deg` / `pv_system_efficiency` | 45 / 180 / 0.85 | Internal PV estimator parameters. Irradiance is fetched for Home Assistant's location, rounded to 0.1°. |
 | `pv_external_entity` | "" | Optional HA sensor to override the internal PV estimate. Supported attribute conventions: `forecast` (list[dict]), `wh_hours` (dict), `watts` (dict), `irradiance` (list). |

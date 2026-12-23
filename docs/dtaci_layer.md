@@ -273,9 +273,14 @@ instances re-warm against the model actually in use.
 * If pipeline init failed, or a model file is missing or unreadable, the
   fingerprint is unknown. Nothing is discarded, and nothing is learned
   until the model can be read again.
-* The integration's version is not part of the fingerprint. Two things
-  besides new artifacts do change it: turning the SE1 term `on` or back,
-  because that changes the forecast, and a new
+* The SE1 term changes the forecast when it is `on`, so `on` and
+  `shadow`/`off` have a fingerprint and a history each. The one not in use
+  waits in `kept/` beside the active files (`calibration_store.py`) and is
+  restored when the setting is changed back, with its own
+  `dtaci_cold_started_at`. The first switch to `on` starts from nothing. A
+  new model deletes both.
+* The integration's version is not part of the fingerprint. Only one thing
+  besides new artifacts resets the history: a new
   `known_prices.CALIBRATION_PROTOCOL`, because old state then holds
   wrongly recorded forecasts (last in v2.20.2). Never change the protocol
   for anything else.
