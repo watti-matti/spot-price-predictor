@@ -935,3 +935,78 @@ def test_pre_v2_22_3_calibration_state_loads(tmp_path: Path) -> None:
     p2.save_state()
     mon = json.loads((storage / "refit_monitor.json").read_text("utf-8"))
     assert mon["signal"] == "realised_coverage"
+
+
+# ── An update must not reset what was learned ──────────────────────
+
+
+def test_this_release_ships_the_model_the_calibrators_know() -> None:
+    """The DtACI history resets when this key changes, and re-warming takes
+    weeks. It must change only with the price model. If you ship a new
+    model, update the key here and say in the release notes that the
+    calibration restarts. If you did not, this change would reset every
+    user's history for nothing."""
+    import tempfile
+
+    from .test_dtaci_ui_wiring import _PKG
+    kp = (_PKG / "known_prices.py").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as d:
+        model = _make_pipeline(Path(d)).model_fingerprint
+    assert model == "e63190b5ddcfaead"          # since v2.21.0
+    assert 'CALIBRATION_PROTOCOL = "issue-time-v1"' in kp    # since v2.20.2
+
+
+@pytest.mark.parametrize("name", ["spike_model_default.json",
+                                  "seasonal_components_default.json"])
+@pytest.mark.parametrize("content", [None, "{ half a fi"])
+def test_an_unreadable_model_file_resets_nothing(tmp_path: Path, name, content) -> None:
+    p = _make_pipeline(tmp_path)
+    for h in range(24 * 20):
+        p._bias.update(50.0, 57.0, h % 24)
+    p.pending_forecasts["2026-01-01T00:00"] = 50.0
+    p.save_state()
+    storage = tmp_path / "pipeline_state"
+    before = {f.name: f.read_text(encoding="utf-8") for f in storage.iterdir()}
+
+    broken = tmp_path / "data"
+    broken.mkdir()
+    for f in (REPO / "custom_components/spot_price_predictor/data").glob("*.json"):
+        (broken / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+    (broken / name).unlink()
+    if content:
+        (broken / name).write_text(content, encoding="utf-8")
+    b = pipeline_mod.Pipeline(data_dir=broken, storage_dir=storage)
+    assert b.model_fingerprint is None and not b.calibrators_cold_started
+    b._bias.update(50.0, 500.0, 1)
+    b.save_state()
+    assert {f.name: f.read_text(encoding="utf-8") for f in storage.iterdir()} == before
+    assert _make_pipeline(tmp_path)._bias.warm
+
+
+def test_hours_waiting_for_their_price_survive_a_restart(tmp_path: Path) -> None:
+    """They were only in memory: after a restart between publication and
+    delivery, those hours never reached the calibrators."""
+    p = _make_pipeline(tmp_path)
+    p.pending_forecasts["2026-01-01T00:00"] = 51.5
+    p.save_state()
+    assert _make_pipeline(tmp_path).pending_forecasts == {"2026-01-01T00:00": 51.5}
+    # ... but another model's forecasts do not.
+    (tmp_path / "pipeline_state" / pipeline_mod.FINGERPRINT_FILE).write_text(
+        json.dumps({"model_fingerprint": "a-different-model"}), encoding="utf-8")
+    assert _make_pipeline(tmp_path).pending_forecasts == {}
+
+
+def test_a_shutdown_during_a_save_keeps_the_old_state(tmp_path: Path, monkeypatch) -> None:
+    p = _make_pipeline(tmp_path)
+    p.save_state()
+    path = tmp_path / "pipeline_state" / "hourly_bias.json"
+    before = path.read_text(encoding="utf-8")
+
+    def cut(self, text, **kw):
+        with open(self, "w", encoding="utf-8") as f:
+            f.write(text[:10])
+        raise OSError("shut down")
+    monkeypatch.setattr(Path, "write_text", cut)
+    p.save_state()
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == before

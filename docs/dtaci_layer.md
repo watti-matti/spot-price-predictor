@@ -270,8 +270,15 @@ instances re-warm against the model actually in use.
 * A genuinely fresh install is **not** reported as a cold start.
 * State predating this mechanism carries no sidecar and is discarded
   once, which is correct: it was taught by an older model.
-* If pipeline init failed the fingerprint is unknown, and nothing is
-  discarded — warm state beats a reset fired on a guess.
+* If pipeline init failed, or a model file is missing or unreadable, the
+  fingerprint is unknown. Nothing is discarded, and nothing is learned
+  until the model can be read again.
+* The integration's version is not part of the fingerprint. Two things
+  besides new artifacts do change it: turning the SE1 term `on` or back,
+  because that changes the forecast, and a new
+  `known_prices.CALIBRATION_PROTOCOL`, because old state then holds
+  wrongly recorded forecasts (last in v2.20.2). Never change the protocol
+  for anything else.
 
 `dtaci_cold_started_at` on the duration-forecast sensor carries the ISO
 timestamp of the last such reset (`None` if never), so the diagnostics

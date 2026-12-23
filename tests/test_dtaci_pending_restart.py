@@ -182,3 +182,23 @@ def test_update_status_reports_pending_and_scored_days(tmp_path: Path):
     status = M["_dtaci_update_status"](after)
     assert status == {"pending_dates": [], "next_update_date": None,
                       "last_scored_date": day, "scored_days": 1}
+
+
+def test_an_unknown_model_neither_resets_nor_teaches(tmp_path: Path):
+    """The model's files could not be read at this start."""
+    rng = random.Random(4)
+    day = _day()
+    cheap, peak = _synth_dk(rng)
+    before = _start(tmp_path, published=set())
+    M["_dtaci_record_forecasts"](before, [_entry(day, "forecast", cheap, peak)])
+    M["_dtaci_reconcile_actuals"](before, [_entry(day, "actual", cheap, peak)])
+    M["_dtaci_save"](before)
+
+    broken = _start(tmp_path, published=set(), model=None)
+    assert _updates(broken) == 1
+    later = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    M["_dtaci_record_forecasts"](broken, [_entry(later, "forecast", cheap, peak)])
+    assert later not in broken._dk_forecast_history
+    M["_dtaci_save"](broken)
+
+    assert _updates(_start(tmp_path, published=set())) == 1

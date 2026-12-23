@@ -46,6 +46,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -67,8 +68,21 @@ _CALIBRATOR_STATE_FILES: tuple[str, ...] = (
     "hourly_bias.json",
     "hourly_fan_chart.json",
     "refit_monitor.json",
+    "pending_forecasts.json",
 )
 FINGERPRINT_FILE = "model_fingerprint.json"
+# Hourly forecasts waiting for their published price. Kept on disk so that
+# a restart, which every update needs, does not lose the hours in between.
+# Forecasts of another model are discarded with the calibrators.
+PENDING_FILE = "pending_forecasts.json"
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    """Write through a temporary file, so that a shutdown during the write
+    leaves the old state and not half of the new one."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, path)
 
 # v2.22.0 FI-SE1 term modes: "off" (not computed), "shadow" (computed and
 # reported beside the forecast, the published forecast is unchanged), "on"
@@ -333,6 +347,9 @@ class Pipeline:
             default_kwargs=dict(target_coverage=0.9, drift_pp=0.05,
                                  persistence_steps=14 * 24),
         )
+        # UTC hour key -> model-only forecast (EUR/MWh); filled and emptied
+        # by the coordinator, saved with the calibrators it feeds.
+        self.pending_forecasts: dict[str, float] = self._load_pending()
         # Cache of the most-recent observed η so AR(1) has a starting
         # point for forecasting. Updated when we see new actuals.
         self._last_eta: float | None = None
@@ -360,9 +377,9 @@ class Pipeline:
         return _se1.predict(self._se1["model"], _se1.design(inputs), inputs["a"])
 
     @property
-    def model_fingerprint(self) -> str:
+    def model_fingerprint(self) -> str | None:
         """Digest identifying the model these calibrators are calibrated
-        against. Other subsystems that learn this model's error (the DtACI
+        against, or None when the model files could not be read. Other subsystems that learn this model's error (the DtACI
         D(k) bundle) key their own state on it — see
         `dtaci_integration.discard_bundles_if_model_changed`."""
         return self._model_fingerprint
@@ -417,26 +434,45 @@ class Pipeline:
                                  path, e)
         return cls(**default_kwargs)
 
-    def save_state(self) -> None:
+    def _load_pending(self) -> dict[str, float]:
+        path = self._storage_dir / PENDING_FILE
+        if not path.exists():
+            return {}
         try:
-            (self._storage_dir / "hourly_bias.json").write_text(
-                json.dumps(self._bias.to_dict()), encoding="utf-8")
-            (self._storage_dir / "hourly_fan_chart.json").write_text(
-                json.dumps(self._fan.to_dict()), encoding="utf-8")
-            (self._storage_dir / "refit_monitor.json").write_text(
-                json.dumps(self._refit.to_dict()), encoding="utf-8")
-            (self._storage_dir / FINGERPRINT_FILE).write_text(
-                json.dumps({"model_fingerprint": self._model_fingerprint}),
-                encoding="utf-8")
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            return {str(k): float(v) for k, v in raw.items()}
+        except Exception as e:
+            _LOGGER.warning("pipeline:pending forecasts unreadable (%s); "
+                            "starting without them", e)
+            return {}
+
+    def save_state(self) -> None:
+        if self._model_fingerprint is None:
+            # Forecasts made without the model must not overwrite what was
+            # learned with it.
+            return
+        try:
+            _write_json(self._storage_dir / "hourly_bias.json", self._bias.to_dict())
+            _write_json(self._storage_dir / "hourly_fan_chart.json", self._fan.to_dict())
+            _write_json(self._storage_dir / "refit_monitor.json", self._refit.to_dict())
+            _write_json(self._storage_dir / PENDING_FILE, self.pending_forecasts)
+            _write_json(self._storage_dir / FINGERPRINT_FILE,
+                        {"model_fingerprint": self._model_fingerprint})
         except Exception as e:
             _LOGGER.warning("pipeline:state save failed: %s", e)
 
     # ── Model-change invalidation ─────────────────────────────────
 
-    def _compute_model_fingerprint(self) -> str:
+    def _compute_model_fingerprint(self) -> str | None:
         """Stable digest of everything the calibrators are calibrated
         AGAINST: the L2 feature set and coefficients, the AR(1) term, and
-        the L1 seasonal components."""
+        the L1 seasonal components. Never the integration's version: a
+        release that ships the same model keeps what was learned.
+
+        None when a model file is missing or unreadable. That says nothing
+        about the model having changed, so nothing is discarded."""
+        if not self._spike_artifact or not self._seasonal_artifact:
+            return None
         payload = json.dumps({
             "features": list(self._features),
             "coef": [round(float(c), 10) for c in self._ridge_coef],
@@ -481,6 +517,10 @@ class Pipeline:
         holding the calibrators permanently cold instead of resetting them
         once.
         """
+        if self._model_fingerprint is None:
+            _LOGGER.warning("pipeline:model files unreadable; the calibrators "
+                            "are kept and not updated until they can be read")
+            return False
         path = self._storage_dir / FINGERPRINT_FILE
         previous = None
         if path.exists():
@@ -526,9 +566,8 @@ class Pipeline:
         may cold-start again), never that stale state is trusted."""
         try:
             self._storage_dir.mkdir(parents=True, exist_ok=True)
-            (self._storage_dir / FINGERPRINT_FILE).write_text(
-                json.dumps({"model_fingerprint": self._model_fingerprint}),
-                encoding="utf-8")
+            _write_json(self._storage_dir / FINGERPRINT_FILE,
+                        {"model_fingerprint": self._model_fingerprint})
         except Exception as e:
             _LOGGER.warning("pipeline:could not record fingerprint: %s", e)
 
