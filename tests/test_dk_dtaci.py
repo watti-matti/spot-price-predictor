@@ -252,6 +252,8 @@ def test_legacy_state_cold_starts_uniformly_via_loader(tmp_path):
     fresh 48-instance bundle where NO k is warmer than another (no seam)."""
     import json
 
+    _load("custom_components.spot_price_predictor.calibration_store",
+          _PKG / "calibration_store.py")
     integ = _load(
         "custom_components.spot_price_predictor.dtaci_integration",
         _PKG / "dtaci_integration.py")

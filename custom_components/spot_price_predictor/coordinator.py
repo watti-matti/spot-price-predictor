@@ -1293,9 +1293,13 @@ class SpotPriceCoordinator(DataUpdateCoordinator):
             # learned from post-publication forecasts is discarded once.
             # An unknown model (None) discards nothing.
             model = self._pipeline.model_fingerprint if self._pipeline else None
+            # The same model with another SE1 setting keeps its own history.
+            keys = self._pipeline.calibration_keys if model else None
             self._dtaci_cold_started_at = discard_bundles_if_model_changed(
                 base,
                 f"{model}|{_kp.CALIBRATION_PROTOCOL}" if model else None,
+                related=(None if keys is None else
+                         {f"{k}|{_kp.CALIBRATION_PROTOCOL}" for k in keys}),
             )
             for zone in DTACI_ZONES:
                 path = base / f"dtaci_dk_{zone}.json"

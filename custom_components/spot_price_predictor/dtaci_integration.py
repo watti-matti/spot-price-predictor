@@ -24,11 +24,14 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Collection
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .bias_corrector import OnlineBiasCorrector
+from .calibration_store import restore as _restore_kept
+from .calibration_store import switch as _switch_kept
 from .dk_dtaci import DkDtACIBundle
 from .dtaci import DtACI
 
@@ -94,8 +97,9 @@ def discard_bundles_if_model_changed(
     state_dir: Path,
     model_fingerprint: str | None,
     now: datetime | None = None,
+    related: Collection[str] | None = frozenset(),
 ) -> str | None:
-    """Delete bundle state that was learned against a DIFFERENT model.
+    """Take bundle state out of use that was learned against a DIFFERENT model.
 
     Each of the 48 instances carries an `OnlineBiasCorrector` EMA of the
     signed D(k) residual — *this* model's error. After a retrain those
@@ -114,6 +118,10 @@ def discard_bundles_if_model_changed(
             model is unknown (pipeline init failed) — never discard on a
             guess; warm state is worth more than a speculative reset.
         now: injectable clock for tests.
+        related: the fingerprints the same model has with other settings
+            (`Pipeline.calibration_keys`). Their state is kept and restored
+            when the setting is changed back; any other state is deleted.
+            `None`: not known at this start, so nothing is deleted.
 
     Returns the ISO-8601 timestamp of the most recent cold start (this
     one, or an earlier one read back from the sidecar), or `None` if the
@@ -145,29 +153,29 @@ def discard_bundles_if_model_changed(
         return None
 
     if previous == model_fingerprint:
+        _restore_kept(state_dir, model_fingerprint)
         return last_cold_start
 
-    discarded: list[str] = []
-    if state_dir.exists():
-        # Pending forecasts were issued by the old model: pairing them with
-        # actuals would teach the fresh bundles the old model's error.
-        pending = sorted(state_dir.glob(PENDING_STATE_FILE))
-        for state_file in sorted(state_dir.glob(BUNDLE_STATE_GLOB)) + pending:
-            try:
-                state_file.unlink()
-                discarded.append(state_file.name)
-            except OSError as exc:
-                _LOGGER.warning(
-                    "DtACI: could not discard %s (%s)", state_file, exc,
-                )
+    # Pending forecasts go with the bundles: they were issued by the old
+    # model, and would teach the new bundles the old model's error.
+    kept = _switch_kept(
+        state_dir, (BUNDLE_STATE_GLOB, PENDING_STATE_FILE),
+        {"model_fingerprint": previous, "cold_started_at": last_cold_start},
+        model_fingerprint, related)
+    if kept:
+        stamp = kept.get("cold_started_at")
+        _write_fingerprint(path, model_fingerprint, stamp)
+        _restore_kept(state_dir, model_fingerprint)
+        _LOGGER.info("DtACI: SE1 setting changed; its earlier history is back "
+                     "in use")
+        return stamp
     stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     _write_fingerprint(path, model_fingerprint, stamp)
     _LOGGER.info(
-        "DtACI: model changed (%s -> %s); cold-starting the D(k) bundles, "
-        "discarded %s. Bands and bias correction resume as each instance "
-        "re-warms (~1-3 weeks of daily reconciliations).",
+        "DtACI: model changed (%s -> %s); cold-starting the D(k) bundles. "
+        "Bands and bias correction resume as each instance re-warms "
+        "(~1-3 weeks of daily reconciliations).",
         previous or "none", model_fingerprint,
-        ", ".join(discarded) or "nothing",
     )
     return stamp
 

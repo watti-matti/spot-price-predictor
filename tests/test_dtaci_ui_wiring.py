@@ -40,6 +40,9 @@ _load("custom_components.spot_price_predictor.bias_corrector",
       _PKG / "bias_corrector.py")
 _load("custom_components.spot_price_predictor.dtaci",
       _PKG / "dtaci.py")
+calibration_store = _load(
+    "custom_components.spot_price_predictor.calibration_store",
+    _PKG / "calibration_store.py")
 dk_dtaci = _load("custom_components.spot_price_predictor.dk_dtaci",
                  _PKG / "dk_dtaci.py")
 integration = _load(

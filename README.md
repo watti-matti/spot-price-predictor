@@ -348,7 +348,7 @@ Key options:
 | `fingrid_api_key` | "" | Free key from data.fingrid.fi. Enables Fingrid data fetches for the duration model and the solar sub-model retraining. |
 | `enable_neighbor_prices` | true | Toggles SE1/SE3/EE fetches. |
 | `enable_dtaci_dk` | false | Enables the per-(direction, k) DtACI calibration on the D(k) curves. |
-| `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast; the calibrators cold-start once). |
+| `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast). `on` and `shadow`/`off` have a calibration history each: the first switch to `on` starts a new one, and switching back restores the old one. |
 | `pv_capacity_kwp` | 0.0 | 0 disables PV-aware outputs. |
 | `pv_tilt_deg` / `pv_azimuth_deg` / `pv_system_efficiency` | 45 / 180 / 0.85 | Internal PV estimator parameters. Irradiance is fetched for Home Assistant's location, rounded to 0.1°. |
 | `pv_external_entity` | "" | Optional HA sensor to override the internal PV estimate. Supported attribute conventions: `forecast` (list[dict]), `wh_hours` (dict), `watts` (dict), `irradiance` (list). |

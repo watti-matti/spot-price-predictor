@@ -116,7 +116,7 @@ FI(h)    = softplus_floor(R(h) + g(h) · (S1(h) − R(h)))
   - `off`: nothing is computed.
   - `shadow` (the default): the outputs carry `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh` and `fi_without_se1_eur_mwh`, and the mean is R.
   - `on`: the mean is FI, and the fan chart and D(k) follow it.
-  - The model fingerprint includes the artifact only when `on`, so shadow mode doesn't restart the calibrators.
+  - The model fingerprint includes the artifact only when `on`, so shadow mode doesn't restart the calibrators. `on` and `shadow`/`off` keep a calibration history each (`calibration_store.py`), and a switch back restores the earlier one.
 - **Fallback:** a missing or invalid artifact means `off`. A missing input in a cycle (`se1_term.live_inputs` returns a reason) means the forecast is R; the reason appears in `pipeline_se1_reason`.
 - **Issue-time honesty:**
   - `live_inputs` uses only prices published at the forecast time, and the lags follow the study's publication rule (origin + 15 h).

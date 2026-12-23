@@ -1010,3 +1010,106 @@ def test_a_shutdown_during_a_save_keeps_the_old_state(tmp_path: Path, monkeypatc
     p.save_state()
     monkeypatch.undo()
     assert path.read_text(encoding="utf-8") == before
+
+
+# ── One calibration history per SE1 setting ────────────────────────
+
+_DATA = REPO / "custom_components" / "spot_price_predictor" / "data"
+
+
+def _se1(tmp_path: Path, mode: str, data: Path = _DATA):
+    return pipeline_mod.Pipeline(data, tmp_path / "state", se1_mode=mode)
+
+
+def _learn(p, offset: float) -> None:
+    for h in range(24 * 20):
+        p._bias.update(50.0, 50.0 + offset, h % 24)
+    p.pending_forecasts["2026-01-01T00:00"] = offset
+    p.save_state()
+
+
+def test_switching_the_se1_term_back_restores_its_calibration(tmp_path: Path) -> None:
+    p = _se1(tmp_path, "shadow")
+    _learn(p, 7.0)
+    learned = p._bias.bias_estimate
+
+    on = _se1(tmp_path, "on")
+    assert on.calibrators_cold_started and not on._bias.warm and not on.pending_forecasts
+    _learn(on, -4.0)
+
+    back = _se1(tmp_path, "off")                  # the same forecast as shadow
+    assert not back.calibrators_cold_started
+    assert back._bias.bias_estimate == pytest.approx(learned)
+    assert back.pending_forecasts == {"2026-01-01T00:00": 7.0}
+
+    again = _se1(tmp_path, "on")
+    assert not again.calibrators_cold_started
+    assert again._bias.bias_estimate == pytest.approx(on._bias.bias_estimate)
+
+
+def test_a_new_model_deletes_the_history_of_every_setting(tmp_path: Path) -> None:
+    import shutil
+    _learn(_se1(tmp_path, "shadow"), 7.0)
+    _learn(_se1(tmp_path, "on"), -4.0)
+    new = tmp_path / "data"
+    shutil.copytree(_DATA, new)
+    f = new / "spike_model_default.json"
+    art = json.loads(f.read_text(encoding="utf-8"))
+    art["ar1_phi"] = 0.123
+    f.write_text(json.dumps(art), encoding="utf-8")
+    for mode in ("on", "shadow", "on"):
+        p = _se1(tmp_path, mode, new)
+        assert not p._bias.warm and not p.pending_forecasts
+    for mode in ("shadow", "on"):                 # nor does the old model find any
+        assert not _se1(tmp_path, mode)._bias.warm
+
+
+def test_an_unreadable_se1_file_keeps_both_histories(tmp_path: Path) -> None:
+    """The term is then off, so the forecast and its history are shadow's."""
+    import shutil
+    _learn(_se1(tmp_path, "shadow"), 7.0)
+    _learn(_se1(tmp_path, "on"), -4.0)
+    broken = tmp_path / "data"
+    shutil.copytree(_DATA, broken)
+    (broken / "se1_model_default.json").write_text("{ half", encoding="utf-8")
+    p = _se1(tmp_path, "on", broken)
+    assert p.calibration_keys is None and p.pending_forecasts == {"2026-01-01T00:00": 7.0}
+    assert _se1(tmp_path, "on").pending_forecasts == {"2026-01-01T00:00": -4.0}
+
+
+@pytest.mark.parametrize("stop_at", range(1, 12))
+def test_an_interrupted_switch_never_mixes_two_histories(
+        tmp_path: Path, monkeypatch, stop_at: int) -> None:
+    """Power fails at any one of the moves; the next start completes it."""
+    _learn(_se1(tmp_path, "shadow"), 7.0)
+    _learn(_se1(tmp_path, "on"), -4.0)
+
+    class PowerCut(BaseException):
+        pass
+    real, n = pipeline_mod.os.replace, 0
+
+    def replace(a, b):
+        nonlocal n
+        n += 1
+        if n == stop_at:
+            raise PowerCut
+        real(a, b)
+    monkeypatch.setattr(pipeline_mod.os, "replace", replace)
+    try:
+        _se1(tmp_path, "shadow")
+    except PowerCut:
+        pass
+    monkeypatch.undo()
+    first, second = ("shadow", "on") if stop_at % 2 else ("on", "shadow")
+    for mode in (first, second):
+        p = _se1(tmp_path, mode)
+        want = 7.0 if mode == "shadow" else -4.0
+        assert p._bias.warm and p.pending_forecasts == {"2026-01-01T00:00": want}
+        assert np.sign(p._bias.bias_estimate) == np.sign(_sign_of(want))
+
+
+def _sign_of(offset: float) -> float:
+    c = _hc_mod.PerHourBiasCorrector()
+    for h in range(24 * 20):
+        c.update(50.0, 50.0 + offset, h % 24)
+    return c.bias_estimate
