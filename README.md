@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.23.0** — **the SE1 term is on by default.** It lowered the average error by 5.1 % in the study and by 2.2 % in about two weeks of live scoring. An installation that has saved the setting keeps its value; one that never did moves to `on` and starts a new calibration history. No price model change. See [docs/RELEASE_NOTES_v2.23.0.md](docs/RELEASE_NOTES_v2.23.0.md).
 - **v2.22.15** — **changing the SE1 setting keeps the calibration.** `on` and `shadow`/`off` have a calibration history each, and switching back restores the earlier one. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.15.md](docs/RELEASE_NOTES_v2.22.15.md).
 - **v2.22.14** — **a restart loses no learned history.** A model file that cannot be read at startup no longer resets DtACI, and hourly forecasts waiting for their price are kept over a restart. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.14.md](docs/RELEASE_NOTES_v2.22.14.md).
 - **v2.22.13** — **PV-aware prices use the published price.** With PV set up, the PV-aware price curves were built from the forecast even for hours already published; they now use the published price there, as the curves without PV do. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.13.md](docs/RELEASE_NOTES_v2.22.13.md).
