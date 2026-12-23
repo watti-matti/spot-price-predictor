@@ -13,9 +13,10 @@ CONF_OPERATOR = "operator"
 CONF_FINGRID_API_KEY = "fingrid_api_key"
 CONF_ENABLE_NEIGHBOR_PRICES = "enable_neighbor_prices"
 # v2.22.0 FI-SE1 term: "off", "shadow" (computed and shown beside the
-# forecast, published forecast unchanged) or "on"
+# forecast, published forecast unchanged) or "on". On by default since
+# v2.23.0; an installation that has saved another value keeps it.
 CONF_SE1_TERM = "se1_term"
-DEFAULT_SE1_TERM = "shadow"
+DEFAULT_SE1_TERM = "on"
 CONF_CUSTOM_DAY_RATE = "custom_day_rate"
 CONF_CUSTOM_NIGHT_RATE = "custom_night_rate"
 CONF_CUSTOM_VAT = "custom_vat"

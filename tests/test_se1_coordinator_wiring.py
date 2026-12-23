@@ -73,3 +73,19 @@ def test_shadow_score_records_without_and_with_the_term():
 def test_pipeline_gets_the_configured_mode():
     assert "se1_mode=self.se1_mode)" in COORD
     assert "self.se1_mode = entry.data.get(CONF_SE1_TERM, DEFAULT_SE1_TERM)" in COORD
+
+
+def test_the_term_is_on_unless_another_value_was_saved():
+    import ast
+    from types import SimpleNamespace
+    const = {n.targets[0].id: n.value.value
+             for n in ast.parse((CC / "const.py").read_text(encoding="utf-8")).body
+             if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)}
+    line = next(ln.split("=", 1)[1].strip() for ln in COORD.splitlines()
+                if ln.strip().startswith("self.se1_mode ="))
+
+    def mode(data):
+        return eval(line, {**const, "entry": SimpleNamespace(data=data)})
+    assert mode({}) == "on"
+    for saved in ("off", "shadow", "on"):
+        assert mode({"se1_term": saved}) == saved

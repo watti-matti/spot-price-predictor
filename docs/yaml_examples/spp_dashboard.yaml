@@ -1,6 +1,6 @@
 # ════════════════════════════════════════════════════════════════════════
 # Spot Price Predictor — example dashboard: four views under one
-# sidebar entry: Forecast · Cost by duration · DtACI · SE1 shadow
+# sidebar entry: Forecast · Cost by duration · DtACI · SE1 term
 # ════════════════════════════════════════════════════════════════════════
 #
 # Every number on these views comes from Spot Price Predictor itself.
@@ -23,7 +23,7 @@
 #   sensor.spot_price_predictor_price_forecast
 #       forecast[]: timestamp, consumer_eur_kwh, sell_eur_kwh*, wind, temp,
 #                   solar, pv_power_w*; week_avg_eur_kwh, week_avg_effective_eur_kwh*
-#       se1_term and the forecast rows' SE1 fields (SE1 shadow view; see
+#       se1_term and the forecast rows' SE1 fields (SE1 term view; see
 #                   the comment above that view)
 #   sensor.spot_price_predictor_spot_electricity_price
 #       timeline[]: published consumer price (spot + margin + transfer +
@@ -1293,10 +1293,11 @@ views:
                   Energy Economics 2016 · Gneiting & Raftery JASA 2007 ·
                   Cesa-Bianchi & Lugosi 2006.
 
-  # ── View 4: FI–SE1 term, shadow score ────────────────────────────────
-  # v2.22.0 adds an FI–SE1 price-coupling term. In shadow mode the
-  # published forecast is the one WITHOUT the term; both are issued and
-  # scored against the published price every day. Reads
+  # ── View 4: FI–SE1 term, live score ──────────────────────────────────
+  # v2.22.0 adds an FI–SE1 price-coupling term, on by default since
+  # v2.23.0. In shadow mode the forecast in use is the one WITHOUT the
+  # term. In both modes the two are issued and scored against the
+  # published price every day. Reads
   # sensor.spot_price_predictor_price_forecast:
   #   se1_term  {mode, applied, reason, score}; score has `since`,
   #             `pending_days` and, per segment (all, top = published
@@ -1305,9 +1306,9 @@ views:
   #   forecast  rows with se1_eur_mwh, fi_with_se1_eur_mwh,
   #             fi_without_se1_eur_mwh while the term runs, and
   #             published_spot_eur_mwh once the day's prices are out.
-  # Switch rule (docs/PLAN_SE1_TERM.md): at least four weeks in shadow,
-  # all hours better, and the top hours no more than 2 % worse.
-  - title: SE1 shadow
+  # The term helps when, over at least four weeks, all hours are better
+  # and the top hours no more than 2 % worse (docs/PLAN_SE1_TERM.md).
+  - title: SE1 term
     path: se1
     icon: mdi:scale-balance
     type: sections
@@ -1323,7 +1324,7 @@ views:
             cards:
               - type: markdown
                 content: |
-                  ## FI–SE1 coupling term · shadow score
+                  ## FI–SE1 coupling term · live score
                   {%- set t = state_attr("sensor.spot_price_predictor_price_forecast", "se1_term") or {} %}
                   {%- set s = t.get("score") or {} %}
                   {%- set a = s.get("all") or {} %}
@@ -1333,9 +1334,9 @@ views:
 
                   Scored since {{ (s.get("since") or "")[:10] if s.get("since") else "–" }} ({{ days }} days) · {{ s.get("pending_days") or 0 }} forecast day(s) still maturing.
 
-                  | Switch rule | Needed | Now | |
+                  | Does it help? | Needed | Now | |
                   |---|---|---|---|
-                  | Shadow period | ≥ 28 days | {{ days }} days | {{ "✅" if days >= 28 else "⏳" }} |
+                  | Scored period | ≥ 28 days | {{ days }} days | {{ "✅" if days >= 28 else "⏳" }} |
                   | All hours, MAE change | < 0 % | {{ (a.get("change_pct") ~ " %") if a.get("change_pct") is not none else "–" }} | {{ "–" if a.get("change_pct") is none else ("✅" if a.get("change_pct") < 0 else "❌") }} |
                   | Top hours, MAE change | ≤ +2 % | {{ (top.get("change_pct") ~ " %") if top.get("change_pct") is not none else "–" }} | {{ "–" if top.get("change_pct") is none else ("✅" if top.get("change_pct") <= 2 else "❌") }} |
 
@@ -1407,7 +1408,7 @@ views:
                         .map(f => [new Date(f.timestamp).getTime(), f.published_spot_eur_mwh]);
                   - entity: sensor.spot_price_predictor_price_forecast
                     yaxis_id: price
-                    name: FI forecast without the term (published in shadow)
+                    name: FI forecast without the term
                     type: line
                     curve: smooth
                     color: '#dc2626'

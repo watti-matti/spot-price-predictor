@@ -7,9 +7,9 @@ hour's price is published, both absolute errors go into running sums by lead
 day and for the expensive hours (published price >= 123.5 EUR/MWh, the
 study's top-10 % threshold). Nothing here changes a forecast.
 
-The switch from shadow to on (docs/PLAN_SE1_TERM.md, step 6) is decided on
-these numbers: all hours better, and the expensive hours no more than 2 %
-worse.
+The score runs in `shadow` and `on` alike. These numbers show whether the
+term, on by default since v2.23.0, helps on live data: all hours better, and
+the expensive hours no more than 2 % worse.
 
 No Home Assistant imports; state is JSON.
 """

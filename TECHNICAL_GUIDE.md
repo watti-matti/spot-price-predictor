@@ -114,8 +114,8 @@ FI(h)    = softplus_floor(R(h) + g(h) · (S1(h) − R(h)))
 - **The gate:** c and k were chosen on the selection window (2025-01 … 06) with the peak guard; b0 = 0.498 and b1 = 0.612 were fitted on walk-forward rows from 2024-07. The weight is smooth, with no threshold.
 - **Modes** (`Pipeline(..., se1_mode=)`, option `se1_term`):
   - `off`: nothing is computed.
-  - `shadow` (the default): the outputs carry `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh` and `fi_without_se1_eur_mwh`, and the mean is R.
-  - `on`: the mean is FI, and the fan chart and D(k) follow it.
+  - `shadow`: the outputs carry `se1_eur_mwh`, `se1_weight`, `fi_with_se1_eur_mwh` and `fi_without_se1_eur_mwh`, and the mean is R.
+  - `on` (the default since v2.23.0): the mean is FI, and the fan chart and D(k) follow it.
   - The model fingerprint includes the artifact only when `on`, so shadow mode doesn't restart the calibrators. `on` and `shadow`/`off` keep a calibration history each (`calibration_store.py`), and a switch back restores the earlier one.
 - **Fallback:** a missing or invalid artifact means `off`. A missing input in a cycle (`se1_term.live_inputs` returns a reason) means the forecast is R; the reason appears in `pipeline_se1_reason`.
 - **Issue-time honesty:**

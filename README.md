@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.23.0** — **the SE1 term is on by default.** It lowered the average error by 5.1 % in the study and by 2.2 % in about two weeks of live scoring. An installation that has saved the setting keeps its value; one that never did moves to `on` and starts a new calibration history. No price model change. See [docs/RELEASE_NOTES_v2.23.0.md](docs/RELEASE_NOTES_v2.23.0.md).
 - **v2.22.15** — **changing the SE1 setting keeps the calibration.** `on` and `shadow`/`off` have a calibration history each, and switching back restores the earlier one. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.15.md](docs/RELEASE_NOTES_v2.22.15.md).
 - **v2.22.14** — **a restart loses no learned history.** A model file that cannot be read at startup no longer resets DtACI, and hourly forecasts waiting for their price are kept over a restart. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.14.md](docs/RELEASE_NOTES_v2.22.14.md).
 - **v2.22.13** — **PV-aware prices use the published price.** With PV set up, the PV-aware price curves were built from the forecast even for hours already published; they now use the published price there, as the curves without PV do. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.13.md](docs/RELEASE_NOTES_v2.22.13.md).
@@ -85,15 +86,15 @@ spot_eur_mwh(h) =  L1 seasonal_fi(h)          # day-type hour profile + day + sm
                  + L3 φ^h · η(t₀−1)            # AR(1) momentum on the last residual
                  → softplus_floor(−5)          # clamps deep negatives
                  - hourly_bias_ema(h)          # per-hour bias corrector
-                 + g(h) · (S1(h) − R(h))       # FI–SE1 term (v2.22.0; shadow by default)
+                 + g(h) · (S1(h) − R(h))       # FI–SE1 term (v2.22.0; on by default since v2.23.0)
 ```
 
 **The FI–SE1 term (v2.22.0).** R is the forecast up to the bias corrector, and S1 an hourly SE1 price forecast
 (`data/se1_model_default.json`, a ridge on SE1's own prices, the FI / SE2 / SE3 prices, the weather as forecast in
 Finland, Sweden and Estonia, Swedish nuclear outages from the UMM messages, and the calendar). The weight
 `g = (b0 + b1·lead/168) · logistic((15 − (R − S1)) / 10)` goes to zero when the Finnish forecast is far above
-SE1, so a Finnish shortage keeps its own level. In `shadow` mode (the default) the term is only reported and
-scored; in `on` mode it replaces the point forecast before the fan chart. Details:
+SE1, so a Finnish shortage keeps its own level. In `on` mode (the default since v2.23.0) the
+result is the point forecast; in `shadow` mode the term is only reported and scored. Details:
 [docs/RELEASE_NOTES_v2.22.0.md](docs/RELEASE_NOTES_v2.22.0.md).
 
 **L1 is weather-independent (v2.20.0).** The seasonal baseline is fitted on the price *minus* the weather and
@@ -349,7 +350,7 @@ Key options:
 | `fingrid_api_key` | "" | Free key from data.fingrid.fi. Enables Fingrid data fetches for the duration model and the solar sub-model retraining. |
 | `enable_neighbor_prices` | true | Toggles SE1/SE3/EE fetches. |
 | `enable_dtaci_dk` | false | Enables the per-(direction, k) DtACI calibration on the D(k) curves. |
-| `se1_term` | `shadow` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast). `on` and `shadow`/`off` have a calibration history each: the first switch to `on` starts a new one, and switching back restores the old one. |
+| `se1_term` | `on` | v2.22.0 FI–SE1 term: `off`, `shadow` (computed, shown and scored, not applied) or `on` (applied to the point forecast). `on` and `shadow`/`off` have a calibration history each: the first switch to `on` starts a new one, and switching back restores the old one. |
 | `pv_capacity_kwp` | 0.0 | 0 disables PV-aware outputs. |
 | `pv_tilt_deg` / `pv_azimuth_deg` / `pv_system_efficiency` | 45 / 180 / 0.85 | Internal PV estimator parameters. Irradiance is fetched for Home Assistant's location, rounded to 0.1°. |
 | `pv_external_entity` | "" | Optional HA sensor to override the internal PV estimate. Supported attribute conventions: `forecast` (list[dict]), `wh_hours` (dict), `watts` (dict), `irradiance` (list). |

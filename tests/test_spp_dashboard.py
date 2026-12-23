@@ -1,5 +1,5 @@
 """Guard for docs/yaml_examples/spp_dashboard.yaml (Forecast, Cost by
-duration, DtACI and SE1 shadow views).
+duration, DtACI and SE1 term views).
 
 The views promise to show only data Spot Price Predictor itself
 provides, and never to splice the forecast onto published prices or to
@@ -106,12 +106,12 @@ def test_legends_show_no_end_of_window_values():
             assert (s.get("show") or {}).get("legend_value") is False, s["name"]
 
 
-# ── SE1 shadow view ────────────────────────────────────────────────────
+# ── SE1 term view ──────────────────────────────────────────────────────
 
 def _se1_markdown() -> str:
     yaml = pytest.importorskip("yaml")
     doc = yaml.safe_load(VIEWS.read_text(encoding="utf-8"))
-    view = next(v for v in doc["views"] if v.get("title") == "SE1 shadow")
+    view = next(v for v in doc["views"] if v.get("title") == "SE1 term")
     stack = view["sections"][0]["cards"][0]["cards"]
     return next(c["content"] for c in stack if c["type"] == "markdown")
 
@@ -148,7 +148,7 @@ def test_se1_view_renders_dashes_before_there_is_a_score(se1_term):
     assert "❌" not in out and "✅ |\n| Top" not in out
 
 
-def test_se1_view_applies_the_switch_rule():
+def test_se1_view_shows_whether_the_term_helps():
     score = {"since": "2026-11-29T06", "pending_days": 7,
              "all": _seg(-4.1), "top": _seg(1.5),
              **{f"lead_day_{d}": _seg(-3.0, 100) for d in range(1, 8)}}

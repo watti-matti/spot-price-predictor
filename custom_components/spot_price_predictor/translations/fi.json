@@ -73,7 +73,7 @@
           "enable_neighbor_prices": "Rajat ylittävät hintatiedot",
           "enable_dtaci_dk": "DtACI-online-kalibrointi (adaptiiviset D(k)-ennustevälit + biaskorjaus)",
           "fingrid_api_key": "Fingrid API-avain (suositeltu)",
-          "se1_term": "FI-SE1-hintakytkentä (v2.22): pois, varjo (näytetään ennusteen rinnalla, ei käytössä) tai päällä",
+          "se1_term": "FI-SE1-hintakytkentä (v2.22): päällä (oletus), varjo (näytetään ennusteen rinnalla, ei käytössä) tai pois",
           "nordpool_entity": "Nordpool-sensorin entiteetti-ID (esim. sensor.nordpool_kwh_fi_eur_3_10_0255). Tyhjä = käytetään integraation itse hakemia julkaistuja hintoja",
           "nordpool_includes_vat": "Nordpool-sensorin hinnat sisältävät arvonlisäveron",
           "enable_pv_selling": "Ota käyttöön aurinkosähkön myyntihintasensori",

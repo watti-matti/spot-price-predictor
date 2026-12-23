@@ -73,7 +73,7 @@
           "enable_neighbor_prices": "Enable cross-border price data",
           "enable_dtaci_dk": "Enable DtACI online calibration (adaptive D(k) prediction intervals + bias correction)",
           "fingrid_api_key": "Fingrid API key (recommended)",
-          "se1_term": "FI-SE1 price coupling (v2.22): off, shadow (shown beside the forecast, not applied) or on",
+          "se1_term": "FI-SE1 price coupling (v2.22): on (default), shadow (shown beside the forecast, not applied) or off",
           "nordpool_entity": "Nordpool sensor entity ID (e.g., sensor.nordpool_kwh_fi_eur_3_10_0255). Leave empty to use the published prices the integration fetches itself",
           "nordpool_includes_vat": "The Nordpool sensor's prices include VAT",
           "enable_pv_selling": "Enable PV selling price sensor",
