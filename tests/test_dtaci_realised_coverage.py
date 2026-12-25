@@ -146,6 +146,7 @@ def _render(tpl: str, attrs: dict) -> str:
     jinja2 = pytest.importorskip("jinja2")
     env = jinja2.Environment(undefined=jinja2.ChainableUndefined)
     env.globals["state_attr"] = lambda e, k: attrs.get(k)
+    env.globals["states"] = lambda e: str(attrs.get("scored_days_state", "unknown"))
     # Home Assistant's own template globals and its `int` with a default.
     env.globals["as_datetime"] = datetime.fromisoformat
     env.globals["timedelta"] = timedelta
@@ -168,7 +169,7 @@ def _attrs(diag):
 
 def test_card_renders_a_dash_not_a_number_during_cold_start():
     text = "\n".join(_render(m, _attrs(dk.DkDtACIBundle().diagnostics())) for m in _markdowns())
-    assert "not measured yet" in text
+    assert "| **Realized** | **collecting data** |" in text
     assert "Realised</b></td><td style=\"padding:6px; text-align:right;\"><b>90" not in text
 
 
@@ -237,41 +238,84 @@ def test_card_says_when_the_next_update_is_due():
     assert "tomorrow's is recorded at the first update before about 13:45" in idle
 
 
-def test_card_says_when_coverage_can_first_appear():
-    """v2.22.10; a release without the attribute just omits the date."""
-    base = _attrs(dk.DkDtACIBundle().diagnostics())
-    dated = "\n".join(_render(m, {**base, "dtaci_coverage_expected_date": "2026-12-24"})
-                      for m in _markdowns())
-    assert "7 days with live bands: 2026-12-24 at the earliest.<" in dated
-    plain = "\n".join(_render(m, base) for m in _markdowns())
-    assert "7 days with live bands.<" in plain
+def _numeric(rule, value):
+    """Home Assistant's numeric_state condition of a conditional card."""
+    if value is None:                                    # unavailable
+        return False
+    return value > rule.get("above", -1e9) and value < rule.get("below", 1e9)
 
 
-def test_card_says_when_the_empty_coverage_charts_get_their_first_bar():
-    """Until the first day is checked against a band both charts are blank.
-    The card says so, and the date it gives is the day the bar appears."""
+def _visible(value):
+    """The DtACI view's cards that show at this many scored days."""
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(CARD.read_text(encoding="utf-8"))
+    view = next(v for v in doc["views"] if v.get("title") == "DtACI")
+    out = []
+    for c in view["sections"][0]["cards"][0]["cards"][1:]:   # after the key figures
+        if c["type"] == "conditional":
+            rule, = c["conditions"]
+            assert rule["condition"] == "numeric_state"
+            assert rule["entity"] == "sensor.spot_price_predictor_dtaci_scored_days"
+            if not _numeric(rule, value):
+                continue
+            c = c["card"]
+        out.append(c["header"]["title"] if "header" in c else c["content"])
+    return "\n".join(out)
+
+
+def test_cards_are_hidden_until_they_have_data():
+    """A card is shown exactly when the calibrator has something to put in
+    it, and never as an empty or all-zero chart. The day each one appears
+    is the date the collecting-data table announced from the start."""
     start = date(2026, 12, 23)
     b = dk.DkDtACIBundle()
     v = [float(i) for i in range(24)]
-    announced = set()
-    for n in range(0, 9):
+    announced: dict[str, set] = {}
+    appeared: dict[str, str] = {}
+    for n in range(0, 14):
         diag = b.diagnostics()
-        today = start + timedelta(days=n)                # the next day to score
-        text = "\n".join(_render(m, {**_attrs(diag), "dtaci_min_n_updates": n,
-                                     "dtaci_next_update_date": today.isoformat()})
-                         for m in _markdowns())
-        empty = diag["per_k"]["cheap"][12]["coverage_days"] == 0
-        assert ("coverage charts below are empty" in text) == empty, n
-        if empty:
-            announced.add(re.search(r"now at \d+: (\S+) at the earliest", text)[1])
-            last_empty = today
+        r = diag["per_k"]["cheap"][12]
+        band = b.predict_intervals(v, v)["cheap"]
+        has_band = band["upper"][11] > band["lower"][11]
+        scored = (start + timedelta(days=n - 1)).isoformat()
+        shown = _visible(n)
+        assert ("Band half-width" in shown) == has_band, n
+        assert ("D(k) reconciliation" in shown) == has_band, n
+        assert ("D_cheap(k): days" in shown) == (r["coverage_days"] > 0), n
+        assert ("D_peak(k): days" in shown) == (r["coverage_days"] > 0), n
+        assert ("Bias below is provisional" in shown) == (not r["bias_warm"]), n
+        head = _render(_markdowns()[0], {
+            **_attrs(diag), "dtaci_min_n_updates": n, "scored_days_state": n,
+            "dtaci_next_update_date": (start + timedelta(days=n)).isoformat()})
+        assert ("Collecting data" in head) == (diag["mean_coverage"] is None), n
+        assert ("**Mean width** | **collecting data**" in head) == (not has_band), n
+        assert "need SPP" not in head
+        rows = dict(re.findall(r"^ *\| ([^|]+) \| \d+ of \d+ \| (\S+) \|$", head, re.M))
+        for name, day in rows.items():
+            announced.setdefault(name, set()).add(day)
+        for name in set(announced) - set(rows) - set(appeared):
+            appeared[name] = scored
         b.update(v, v, [x + n for x in v], [x + n for x in v])
-    # Scoring `last_empty` produced the first bar.
-    assert announced == {last_empty.isoformat()} == {"2026-12-28"}
+    assert {k: {d} for k, d in appeared.items()} == announced
+    assert sorted(appeared.values()) == ["2026-12-27", "2026-12-28", "2026-12-29", "2027-01-03"]
 
 
-def test_card_gives_no_first_bar_date_without_a_recorded_forecast():
-    text = "\n".join(_render(m, {**_attrs(dk.DkDtACIBundle().diagnostics()),
-                                 "dtaci_min_n_updates": 0}) for m in _markdowns())
-    assert "coverage charts below are empty" in text
-    assert "now at 0. The first 5 scored days" in text
+def test_no_chart_and_an_explanation_without_the_scored_days_sensor():
+    """DtACI off, or an integration older than the dashboard."""
+    shown = _visible(None)
+    assert "days the actual price" not in shown and "half-width" not in shown
+    text = _render(_markdowns()[0], {**_attrs(dk.DkDtACIBundle().diagnostics()),
+                                     "dtaci_min_n_updates": 0})
+    assert "The charts need SPP v2.23.1 or later" in text
+    assert "0 of 5 | – |" in text                         # no recorded forecast, no date
+
+
+def test_card_says_when_coverage_can_first_appear_agrees_with_the_sensor():
+    """The table's last date is the sensor's dtaci_coverage_expected_date."""
+    b = dk.DkDtACIBundle()
+    v = [float(i) for i in range(24)]
+    for n in range(3):
+        b.update(v, v, [x + n for x in v], [x + n for x in v])
+    text = _render(_markdowns()[0], {**_attrs(b.diagnostics()), "dtaci_min_n_updates": 3,
+                                     "dtaci_next_update_date": "2026-12-26"})
+    assert "| Realized coverage in % | 3 of 12 | 2027-01-03 |" in text

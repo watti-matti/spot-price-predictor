@@ -23,6 +23,7 @@
 
 ## Recent changes (v2.12 → v2.22)
 
+- **v2.23.1** — **the DtACI view hides charts that have no data yet.** A progress table shows what is still being collected and when it can appear at the earliest. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.23.1.md](docs/RELEASE_NOTES_v2.23.1.md).
 - **v2.23.0** — **the SE1 term is on by default.** It lowered the average error by 5.1 % in the study and by 2.2 % in about two weeks of live scoring. An installation that has saved the setting keeps its value; one that never did moves to `on` and starts a new calibration history. No price model change. See [docs/RELEASE_NOTES_v2.23.0.md](docs/RELEASE_NOTES_v2.23.0.md).
 - **v2.22.15** — **changing the SE1 setting keeps the calibration.** `on` and `shadow`/`off` have a calibration history each, and switching back restores the earlier one. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.15.md](docs/RELEASE_NOTES_v2.22.15.md).
 - **v2.22.14** — **a restart loses no learned history.** A model file that cannot be read at startup no longer resets DtACI, and hourly forecasts waiting for their price are kept over a restart. No price model change and no calibration reset. See [docs/RELEASE_NOTES_v2.22.14.md](docs/RELEASE_NOTES_v2.22.14.md).
@@ -166,6 +167,7 @@ All sensors share the device "Spot Price Predictor" and the domain prefix `spot_
 | `sensor.spot_price_predictor_spot_electricity_price` | Published consumer price now | EUR/kWh |
 | `sensor.spot_price_predictor_spot_electricity_selling_price` | Published selling price now; unknown until `enable_pv_selling` is on | EUR/kWh |
 | `sensor.spot_price_predictor_pv_power_forecast` | This household's forecast PV power this hour; unavailable without PV (v2.22.12) | W |
+| `sensor.spot_price_predictor_dtaci_scored_days` | Days DtACI has scored since its last restart; the dashboard hides its charts until they have data. Unavailable while DtACI is off (v2.23.1) | d |
 
 ### Price Forecast — attributes
 
