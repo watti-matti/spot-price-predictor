@@ -82,6 +82,7 @@ async def async_setup_entry(
         SpotElectricityPriceSensor(coordinator, entry, hass),
         SpotElectricitySellingPriceSensor(coordinator, entry, hass),
         PvPowerForecastSensor(coordinator, entry),
+        DtaciScoredDaysSensor(coordinator, entry),
     ]
     async_add_entities(entities)
 
@@ -1009,6 +1010,43 @@ class PvPowerForecastSensor(CoordinatorEntity, SensorEntity):
         data = self.coordinator.data or {}
         return {"pv_source": data.get("pv_source"),
                 "pv_irradiance_source": data.get("pv_irradiance_source")}
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        return _device_info(self._entry)
+
+
+class DtaciScoredDaysSensor(CoordinatorEntity, SensorEntity):
+    """How many days DtACI has scored since its last cold start (v2.23.1).
+
+    A dashboard card can be shown or hidden on a state but not on an
+    attribute, so this is what keeps the DtACI charts hidden until they
+    have data. It is the lowest count over the 48 statistics, the same
+    number as `dtaci_min_n_updates` on the Duration Forecast sensor.
+    Unavailable while DtACI is off or has not run.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "DtACI Scored Days"
+    _attr_native_unit_of_measurement = "d"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:counter"
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_dtaci_scored_days"
+        self._entry = entry
+
+    @property
+    def available(self) -> bool:
+        return self.native_value is not None
+
+    @property
+    def native_value(self) -> int | None:
+        diag = (self.coordinator.data or {}).get("dtaci_diagnostics") or {}
+        warmup = warmup_summary(diag)
+        return None if warmup["status"] == "no data" else warmup["min_n_updates"]
 
     @property
     def device_info(self) -> dict[str, Any]:

@@ -325,3 +325,10 @@ def test_duration_sensor_reports_dtaci_warmup(sensor_module):
     assert attrs["dtaci_warmup_status"].startswith("cold start (0/48 warm; ")
     assert attrs["dtaci_fi_mean_coverage"] is None
     assert attrs["dtaci_coverage_expected_date"] == "2026-12-24"
+
+    # v2.23.1: the state the dashboard's cards are shown or hidden on
+    days = sensor_module.DtaciScoredDaysSensor(coordinator, entry)
+    assert days.available and days.native_value == 1
+    for data in (None, {}, {"dtaci_diagnostics": {}}):
+        off = sensor_module.DtaciScoredDaysSensor(SimpleNamespace(data=data), entry)
+        assert not off.available

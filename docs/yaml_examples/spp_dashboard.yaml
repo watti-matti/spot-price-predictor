@@ -929,271 +929,322 @@ views:
                   {% set tgt = state_attr(e, "dtaci_target_coverage") %}
                   {% set cov = state_attr(e, "dtaci_fi_mean_coverage") %}
                   {% set wid = state_attr(e, "dtaci_fi_mean_width_eur_kwh") %}
+                  {% set warm = (state_attr(e, "dtaci_fi_warm_instances") or 0) > 0 %}
 
                   |  |  |  |  |
                   |---|---|---|---|
-                  | **Target** | **{{ ((tgt * 100) | round(0) | int) ~ " %" if tgt is not none else "–" }}** | **Realized** | **{{ ((cov * 100) | round(1)) ~ " %" if cov is not none else "– (not measured yet)" }}** |
-                  | **Mean width** | **{{ ((wid * 100) | round(2)) ~ " c/kWh" if wid is not none else "–" }}** | **Warm** | **{{ state_attr(e, "dtaci_fi_warm_instances") if state_attr(e, "dtaci_fi_warm_instances") is not none else "–" }} / {{ state_attr(e, "dtaci_fi_total_instances") if state_attr(e, "dtaci_fi_total_instances") is not none else "–" }}** |
+                  | **Target** | **{{ ((tgt * 100) | round(0) | int) ~ " %" if tgt is not none else "–" }}** | **Realized** | **{{ ((cov * 100) | round(1)) ~ " %" if cov is not none else "collecting data" }}** |
+                  | **Mean width** | **{{ ((wid * 100) | round(2)) ~ " c/kWh" if wid is not none and warm else "collecting data" }}** | **Warm** | **{{ state_attr(e, "dtaci_fi_warm_instances") if state_attr(e, "dtaci_fi_warm_instances") is not none else "–" }} / {{ state_attr(e, "dtaci_fi_total_instances") if state_attr(e, "dtaci_fi_total_instances") is not none else "–" }}** |
                   {% set nxt = state_attr(e, "dtaci_next_update_date") %}
                   {% set last = state_attr(e, "dtaci_last_scored_date") %}
 
                   **Daily update:** {{ "updates so far " ~ (state_attr(e, "dtaci_min_n_updates") if state_attr(e, "dtaci_min_n_updates") is not none else "–") }} · last scored day {{ last or "none yet" }} · {% if nxt %}next update when {{ nxt }} begins (its forecast is recorded){% elif state_attr(e, "dtaci_pending_dates") is none %}status needs v2.22.8{% else %}no forecast recorded yet: tomorrow's is recorded at the first update before about 13:45, then scored when tomorrow begins{% endif %}.
+                  {% set fi = ((state_attr(e, "dtaci_diagnostics") or {}).get("zones") or {}).get("fi") %}
                   {% if cov is none %}
 
-                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands{% set exp = state_attr(e, "dtaci_coverage_expected_date") %}{% if exp %}: {{ exp }} at the earliest{% endif %}.</small>
+                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}.</small>
                   {% endif %}
-                  {% set fi = ((state_attr(e, "dtaci_diagnostics") or {}).get("zones") or {}).get("fi") %}
-                  {% if fi and fi.min_warmup is defined and fi.min_coverage_days == 0 %}
+                  {% if fi and fi.min_warmup is defined and cov is none %}
                   {% set n = state_attr(e, "dtaci_min_n_updates") | int(0) %}
+                  {% set steps = [
+                    ("Band half-width chart and diagnostics table", fi.min_warmup),
+                    ("Charts of days inside and outside the band", fi.min_warmup + 1),
+                    ("Bias correction applied to the forecast", fi.bias_warmup_steps),
+                    ("Realized coverage in %", fi.min_warmup + fi.coverage_min_days),
+                  ] %}
 
-                  **The two coverage charts below are empty for now.** Their first bar comes with scored day {{ fi.min_warmup + 1 }}, now at {{ n }}{% if nxt %}: {{ (as_datetime(nxt) + timedelta(days=fi.min_warmup - n)).strftime("%Y-%m-%d") }} at the earliest{% endif %}. The first {{ fi.min_warmup }} scored days are used to make the first band.
+                  ### ⏳ Collecting data: {{ n }} {{ "day" if n == 1 else "days" }} scored
+                  Charts stay hidden until they have data to show.
+
+                  | Appears when ready | Scored days | Earliest date |
+                  |---|---|---|
+                  {% for name, need in steps if n < need -%}
+                  | {{ name }} | {{ n }} of {{ need }} | {{ (as_datetime(nxt) + timedelta(days=need - n - 1)).strftime("%Y-%m-%d") if nxt else "–" }} |
+                  {% endfor %}
+                  {% if states("sensor.spot_price_predictor_dtaci_scored_days") in ("unknown", "unavailable") %}
+
+                  **The charts need SPP v2.23.1 or later.** They stay hidden on an older release.
                   {% endif %}
+                  {% endif %}
+              # Cards without data are hidden, not drawn empty or at zero. The
+              # thresholds are scored days: the first band exists after 5, the
+              # first day is checked against it at 6.
+              #
               # Counts, not percentages: a count means something from the first
               # day with a live band, while a percentage of a few days does not.
               # Full green = the band held every day; about 1 day in 10 should
               # be orange at the 90 % target.
-              - type: custom:apexcharts-card
-                header:
-                  show: true
-                  title: "D_cheap(k): days the actual price fell inside the band"
-                graph_span: 24h
-                span:
-                  start: day
-                stacked: true
-                apex_config:
-                  chart:
-                    height: 280px
-                  plotOptions:
-                    bar:
-                      columnWidth: 75%
-                  dataLabels:
-                    enabled: false
-                  legend:
-                    position: top
-                    horizontalAlign: left
-                  xaxis:
-                    labels:
-                      datetimeUTC: false
-                      formatter: |
-                        EVAL: function (value, timestamp) {
-                          var ms = (timestamp != null) ? timestamp : value;
-                          return 'k=' + (new Date(ms).getHours() + 1);
-                        }
-                  tooltip:
-                    x:
-                      formatter: |
-                        EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
-                    'y':
-                      formatter: |
-                        EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' day' : ' days'); }
-                  # Under apex_config on purpose: the card's own `yaxis` scales to
-                  # the tallest single series and would clip the stack.
-                  yaxis:
-                    min: 0
-                    forceNiceScale: true
-                    title:
-                      text: days (last 30 at most)
-                    labels:
-                      formatter: |
-                        EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
-                series:
-                  - entity: sensor.spot_price_predictor_duration_forecast
-                    name: inside the band
-                    type: column
-                    color: '#1D9E75'
-                    show:
-                      legend_value: false
-                    extend_to: false
-                    data_generator: |
-                      const diag = entity.attributes.dtaci_diagnostics;
-                      if (!diag || !diag.zones || !diag.zones.fi) return [];
-                      const per = diag.zones.fi.per_k.cheap;
-                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
-                      return Array.from({length: 24}, (_, i) => i + 1).map(k => {
-                        const r = (per && per[k]) || {};
-                        // Older releases publish no count; there it follows
-                        // from the percentage once that exists.
-                        const inside = r.coverage_days_inside != null ? r.coverage_days_inside
-                          : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
-                        return [base + (k - 1) * 3600000, inside == null ? null : inside];
-                      });
-                  - entity: sensor.spot_price_predictor_duration_forecast
-                    name: outside the band
-                    type: column
-                    color: '#D9480F'
-                    show:
-                      legend_value: false
-                    extend_to: false
-                    data_generator: |
-                      const diag = entity.attributes.dtaci_diagnostics;
-                      if (!diag || !diag.zones || !diag.zones.fi) return [];
-                      const per = diag.zones.fi.per_k.cheap;
-                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
-                      return Array.from({length: 24}, (_, i) => i + 1).map(k => {
-                        const r = (per && per[k]) || {};
-                        // Older releases publish no count; there it follows
-                        // from the percentage once that exists.
-                        const inside = r.coverage_days_inside != null ? r.coverage_days_inside
-                          : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
-                        return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
-                      });
-              - type: custom:apexcharts-card
-                header:
-                  show: true
-                  title: "D_peak(k): days the actual price fell inside the band"
-                graph_span: 24h
-                span:
-                  start: day
-                stacked: true
-                apex_config:
-                  chart:
-                    height: 280px
-                  plotOptions:
-                    bar:
-                      columnWidth: 75%
-                  dataLabels:
-                    enabled: false
-                  legend:
-                    position: top
-                    horizontalAlign: left
-                  xaxis:
-                    labels:
-                      datetimeUTC: false
-                      formatter: |
-                        EVAL: function (value, timestamp) {
-                          var ms = (timestamp != null) ? timestamp : value;
-                          return 'k=' + (new Date(ms).getHours() + 1);
-                        }
-                  tooltip:
-                    x:
-                      formatter: |
-                        EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
-                    'y':
-                      formatter: |
-                        EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' day' : ' days'); }
-                  # Under apex_config on purpose: the card's own `yaxis` scales to
-                  # the tallest single series and would clip the stack.
-                  yaxis:
-                    min: 0
-                    forceNiceScale: true
-                    title:
-                      text: days (last 30 at most)
-                    labels:
-                      formatter: |
-                        EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
-                series:
-                  - entity: sensor.spot_price_predictor_duration_forecast
-                    name: inside the band
-                    type: column
-                    color: '#1D9E75'
-                    show:
-                      legend_value: false
-                    extend_to: false
-                    data_generator: |
-                      const diag = entity.attributes.dtaci_diagnostics;
-                      if (!diag || !diag.zones || !diag.zones.fi) return [];
-                      const per = diag.zones.fi.per_k.peak;
-                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
-                      return Array.from({length: 24}, (_, i) => i + 1).map(k => {
-                        const r = (per && per[k]) || {};
-                        // Older releases publish no count; there it follows
-                        // from the percentage once that exists.
-                        const inside = r.coverage_days_inside != null ? r.coverage_days_inside
-                          : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
-                        return [base + (k - 1) * 3600000, inside == null ? null : inside];
-                      });
-                  - entity: sensor.spot_price_predictor_duration_forecast
-                    name: outside the band
-                    type: column
-                    color: '#D9480F'
-                    show:
-                      legend_value: false
-                    extend_to: false
-                    data_generator: |
-                      const diag = entity.attributes.dtaci_diagnostics;
-                      if (!diag || !diag.zones || !diag.zones.fi) return [];
-                      const per = diag.zones.fi.per_k.peak;
-                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
-                      return Array.from({length: 24}, (_, i) => i + 1).map(k => {
-                        const r = (per && per[k]) || {};
-                        // Older releases publish no count; there it follows
-                        // from the percentage once that exists.
-                        const inside = r.coverage_days_inside != null ? r.coverage_days_inside
-                          : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
-                        return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
-                      });
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 5
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "D_cheap(k): days the actual price fell inside the band"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    stacked: true
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' day' : ' days'); }
+                      # Under apex_config on purpose: the card's own `yaxis` scales to
+                      # the tallest single series and would clip the stack.
+                      yaxis:
+                        min: 0
+                        forceNiceScale: true
+                        title:
+                          text: days (last 30 at most)
+                        labels:
+                          formatter: |
+                            EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: inside the band
+                        type: column
+                        color: '#1D9E75'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : inside];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: outside the band
+                        type: column
+                        color: '#D9480F'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
+                          });
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 5
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "D_peak(k): days the actual price fell inside the band"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    stacked: true
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' day' : ' days'); }
+                      # Under apex_config on purpose: the card's own `yaxis` scales to
+                      # the tallest single series and would clip the stack.
+                      yaxis:
+                        min: 0
+                        forceNiceScale: true
+                        title:
+                          text: days (last 30 at most)
+                        labels:
+                          formatter: |
+                            EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: inside the band
+                        type: column
+                        color: '#1D9E75'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : inside];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: outside the band
+                        type: column
+                        color: '#D9480F'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
+                          });
               # Exists from the first scored day, before any band is published.
-              - type: custom:apexcharts-card
-                header:
-                  show: true
-                  title: "Band half-width by k (± consumer c/kWh)"
-                graph_span: 24h
-                span:
-                  start: day
-                apex_config:
-                  chart:
-                    height: 280px
-                  plotOptions:
-                    bar:
-                      columnWidth: 75%
-                  dataLabels:
-                    enabled: false
-                  legend:
-                    position: top
-                    horizontalAlign: left
-                  xaxis:
-                    labels:
-                      datetimeUTC: false
-                      formatter: |
-                        EVAL: function (value, timestamp) {
-                          var ms = (timestamp != null) ? timestamp : value;
-                          return 'k=' + (new Date(ms).getHours() + 1);
-                        }
-                  tooltip:
-                    x:
-                      formatter: |
-                        EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
-                    'y':
-                      formatter: |
-                        EVAL: function (val) { return val == null ? '–' : '± ' + val.toFixed(2) + ' c/kWh'; }
-                  yaxis:
-                    min: 0
-                    decimalsInFloat: 1
-                    title:
-                      text: ± c/kWh
-                series:
-                  - entity: sensor.spot_price_predictor_duration_forecast
-                    name: D_cheap
-                    type: column
-                    color: '#0EA5E9'
-                    show:
-                      legend_value: false
-                    extend_to: false
-                    data_generator: |
-                      const diag = entity.attributes.dtaci_diagnostics;
-                      if (!diag || !diag.zones || !diag.zones.fi) return [];
-                      const per = diag.zones.fi.per_k.cheap;
-                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
-                      return Array.from({length: 24}, (_, i) => i + 1).map(k => {
-                        const r = (per && per[k]) || {};
-                        return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
-                      });
-                  - entity: sensor.spot_price_predictor_duration_forecast
-                    name: D_peak
-                    type: column
-                    color: '#EF4444'
-                    show:
-                      legend_value: false
-                    extend_to: false
-                    data_generator: |
-                      const diag = entity.attributes.dtaci_diagnostics;
-                      if (!diag || !diag.zones || !diag.zones.fi) return [];
-                      const per = diag.zones.fi.per_k.peak;
-                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
-                      return Array.from({length: 24}, (_, i) => i + 1).map(k => {
-                        const r = (per && per[k]) || {};
-                        return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
-                      });
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "Band half-width by k (± consumer c/kWh)"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : '± ' + val.toFixed(2) + ' c/kWh'; }
+                      yaxis:
+                        min: 0
+                        decimalsInFloat: 1
+                        title:
+                          text: ± c/kWh
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: D_cheap
+                        type: column
+                        color: '#0EA5E9'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: D_peak
+                        type: column
+                        color: '#EF4444'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
+                          });
+              # The bias is a real measurement from the first scored day, so its chart
+              # stays visible, marked provisional until the correction is applied.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    below: 7
+                card:
+                    type: markdown
+                    content: |
+                      ⏳ **Bias below is provisional:** measured on {{ states("sensor.spot_price_predictor_dtaci_scored_days") }} of the 7 scored days needed. It is not applied to the forecast yet.
               - type: custom:apexcharts-card
                 header:
                   show: true
@@ -1252,52 +1303,64 @@ views:
                         base + (k - 1) * 3600000,
                         per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
                       ]);
-              - type: markdown
-                content: |
-                  {% set d = state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_diagnostics") %}
-                  {% set pk = d.zones.fi.per_k if (d and d.zones and d.zones.fi and d.zones.fi.per_k) else none %}
-                  {% if pk %}
-                  {% set series = [
-                    ("Cheap(1)", pk.cheap[1]),
-                    ("Cheap(4)", pk.cheap[4]),
-                    ("Cheap(8)", pk.cheap[8]),
-                    ("Average(24)", pk.cheap[24]),
-                    ("Peak(8)", pk.peak[8]),
-                    ("Peak(4)", pk.peak[4]),
-                    ("Peak(1)", pk.peak[1]),
-                  ] %}
-                  ### D(k) reconciliation diagnostics · FI
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: markdown
+                    content: |
+                      {% set d = state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_diagnostics") %}
+                      {% set pk = d.zones.fi.per_k if (d and d.zones and d.zones.fi and d.zones.fi.per_k) else none %}
+                      {% if pk %}
+                      {% set series = [
+                        ("Cheap(1)", pk.cheap[1]),
+                        ("Cheap(4)", pk.cheap[4]),
+                        ("Cheap(8)", pk.cheap[8]),
+                        ("Average(24)", pk.cheap[24]),
+                        ("Peak(8)", pk.peak[8]),
+                        ("Peak(4)", pk.peak[4]),
+                        ("Peak(1)", pk.peak[1]),
+                      ] %}
+                      ### D(k) reconciliation diagnostics · FI
 
-                  | Metric |{% for name, s in series %} {{ name }} |{% endfor %}
-                  |---|{% for name, s in series %}---:|{% endfor %}
-                  | n_updates |{% for name, s in series %} {{ s.n_updates if s else "–" }} |{% endfor %}
-                  | warm? |{% for name, s in series %} {{ ("✅" if s.bias_warm else "🟡") if s else "–" }} |{% endfor %}
-                  | coverage % |{% for name, s in series %} {{ ((s.coverage * 100) | round(1)) if s and s.coverage is not none else "–" }} |{% endfor %}
-                  | α_agg (→0.10) |{% for name, s in series %} {{ (s.alpha_agg | round(3)) if s and s.alpha_agg is not none else "–" }} |{% endfor %}
-                  | bias_ema c/kWh |{% for name, s in series %} {{ ((s.bias_ema * 100) | round(2)) if s and s.bias_ema is not none else "–" }} |{% endfor %}
-                  | dominant γ |{% for name, s in series %} `{{ s.dominant_gamma if s else "–" }}` |{% endfor %}
-                  | entropy bits |{% for name, s in series %} {{ (s.weight_entropy_bits | round(2)) if s and s.weight_entropy_bits is not none else "–" }} |{% endfor %}
-                  | half-width c/kWh |{% for name, s in series %} {{ ((s.half_width * 100) | round(2)) if s and s.half_width is not none else "–" }} |{% endfor %}
-                  {% else %}
-                  Awaiting first reconciliation cycle. Each forecast/actual day-pair
-                  adds one update; full warm-up takes ~14 days.
-                  {% endif %}
-              - type: markdown
-                content: |
-                  ### Threshold reference
+                      | Metric |{% for name, s in series %} {{ name }} |{% endfor %}
+                      |---|{% for name, s in series %}---:|{% endfor %}
+                      | n_updates |{% for name, s in series %} {{ s.n_updates if s else "–" }} |{% endfor %}
+                      | warm? |{% for name, s in series %} {{ ("✅" if s.bias_warm else "🟡") if s else "–" }} |{% endfor %}
+                      | coverage % |{% for name, s in series %} {{ ((s.coverage * 100) | round(1)) if s and s.coverage is not none else ("⏳ " ~ s.coverage_days ~ "/7 days" if s else "–") }} |{% endfor %}
+                      | α_agg (→0.10) |{% for name, s in series %} {{ (s.alpha_agg | round(3)) if s and s.alpha_agg is not none else "–" }} |{% endfor %}
+                      | bias_ema c/kWh |{% for name, s in series %} {{ ((s.bias_ema * 100) | round(2)) if s and s.bias_ema is not none else "–" }} |{% endfor %}
+                      | dominant γ |{% for name, s in series %} `{{ s.dominant_gamma if s else "–" }}` |{% endfor %}
+                      | entropy bits |{% for name, s in series %} {{ (s.weight_entropy_bits | round(2)) if s and s.weight_entropy_bits is not none else "–" }} |{% endfor %}
+                      | half-width c/kWh |{% for name, s in series %} {{ ((s.half_width * 100) | round(2)) if s and s.half_width is not none else "–" }} |{% endfor %}
+                      {% else %}
+                      Awaiting first reconciliation cycle. Each forecast/actual day-pair
+                      adds one update; full warm-up takes ~14 days.
+                      {% endif %}
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: markdown
+                    content: |
+                      ### Threshold reference
 
-                  | Parameter | OK | Warning | Critical | Source |
-                  |---|---|---|---|---|
-                  | Coverage | ≥ 87 % | 85–87 % | < 85 % > 7 d | G&C 2024 |
-                  | \|bias_ema\| | < 1 c/kWh | 1–3 c/kWh | > 3 c/kWh | Uniejewski 2016 |
-                  | \|alpha_agg − α\| | < 0.02 | 0.02–0.05 | > 0.05 persist. | G&C 2024 |
-                  | Dominant γ | < 0.003 | 0.02–0.05 | > 0.05 / 10× jump | G&C 2024 §4 |
-                  | Width ratio | 0.5–2× base | — | > 2× / < 0.5× | G&R 2007 |
-                  | Weight entropy | < 1.5 bits | 1.5–3 bits | > 3 bits (max ≈ 3.91 for M=15) | CBL 2006 |
+                      | Parameter | OK | Warning | Critical | Source |
+                      |---|---|---|---|---|
+                      | Coverage | ≥ 87 % | 85–87 % | < 85 % > 7 d | G&C 2024 |
+                      | \|bias_ema\| | < 1 c/kWh | 1–3 c/kWh | > 3 c/kWh | Uniejewski 2016 |
+                      | \|alpha_agg − α\| | < 0.02 | 0.02–0.05 | > 0.05 persist. | G&C 2024 |
+                      | Dominant γ | < 0.003 | 0.02–0.05 | > 0.05 / 10× jump | G&C 2024 §4 |
+                      | Width ratio | 0.5–2× base | — | > 2× / < 0.5× | G&R 2007 |
+                      | Weight entropy | < 1.5 bits | 1.5–3 bits | > 3 bits (max ≈ 3.91 for M=15) | CBL 2006 |
 
-                  Citations: Gibbs & Candès JMLR 25 (2024) · Uniejewski et al.
-                  Energy Economics 2016 · Gneiting & Raftery JASA 2007 ·
-                  Cesa-Bianchi & Lugosi 2006.
+                      Citations: Gibbs & Candès JMLR 25 (2024) · Uniejewski et al.
+                      Energy Economics 2016 · Gneiting & Raftery JASA 2007 ·
+                      Cesa-Bianchi & Lugosi 2006.
 
   # ── View 4: FI–SE1 term, live score ──────────────────────────────────
   # v2.22.0 adds an FI–SE1 price-coupling term, on by default since
