@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import importlib.util
 import random
+import re
 import sys
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -144,6 +146,9 @@ def _render(tpl: str, attrs: dict) -> str:
     jinja2 = pytest.importorskip("jinja2")
     env = jinja2.Environment(undefined=jinja2.ChainableUndefined)
     env.globals["state_attr"] = lambda e, k: attrs.get(k)
+    # Home Assistant's own template globals and its `int` with a default.
+    env.globals["as_datetime"] = datetime.fromisoformat
+    env.globals["timedelta"] = timedelta
     return env.from_string(tpl).render()
 
 
@@ -237,6 +242,36 @@ def test_card_says_when_coverage_can_first_appear():
     base = _attrs(dk.DkDtACIBundle().diagnostics())
     dated = "\n".join(_render(m, {**base, "dtaci_coverage_expected_date": "2026-12-24"})
                       for m in _markdowns())
-    assert "7 days with live bands: 2026-12-24 at the earliest; the day counts" in dated
+    assert "7 days with live bands: 2026-12-24 at the earliest.<" in dated
     plain = "\n".join(_render(m, base) for m in _markdowns())
-    assert "7 days with live bands; the day counts" in plain
+    assert "7 days with live bands.<" in plain
+
+
+def test_card_says_when_the_empty_coverage_charts_get_their_first_bar():
+    """Until the first day is checked against a band both charts are blank.
+    The card says so, and the date it gives is the day the bar appears."""
+    start = date(2026, 12, 23)
+    b = dk.DkDtACIBundle()
+    v = [float(i) for i in range(24)]
+    announced = set()
+    for n in range(0, 9):
+        diag = b.diagnostics()
+        today = start + timedelta(days=n)                # the next day to score
+        text = "\n".join(_render(m, {**_attrs(diag), "dtaci_min_n_updates": n,
+                                     "dtaci_next_update_date": today.isoformat()})
+                         for m in _markdowns())
+        empty = diag["per_k"]["cheap"][12]["coverage_days"] == 0
+        assert ("coverage charts below are empty" in text) == empty, n
+        if empty:
+            announced.add(re.search(r"now at \d+: (\S+) at the earliest", text)[1])
+            last_empty = today
+        b.update(v, v, [x + n for x in v], [x + n for x in v])
+    # Scoring `last_empty` produced the first bar.
+    assert announced == {last_empty.isoformat()} == {"2026-12-28"}
+
+
+def test_card_gives_no_first_bar_date_without_a_recorded_forecast():
+    text = "\n".join(_render(m, {**_attrs(dk.DkDtACIBundle().diagnostics()),
+                                 "dtaci_min_n_updates": 0}) for m in _markdowns())
+    assert "coverage charts below are empty" in text
+    assert "now at 0. The first 5 scored days" in text
