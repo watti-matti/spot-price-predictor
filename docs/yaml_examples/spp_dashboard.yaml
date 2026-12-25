@@ -940,7 +940,13 @@ views:
                   **Daily update:** {{ "updates so far " ~ (state_attr(e, "dtaci_min_n_updates") if state_attr(e, "dtaci_min_n_updates") is not none else "–") }} · last scored day {{ last or "none yet" }} · {% if nxt %}next update when {{ nxt }} begins (its forecast is recorded){% elif state_attr(e, "dtaci_pending_dates") is none %}status needs v2.22.8{% else %}no forecast recorded yet: tomorrow's is recorded at the first update before about 13:45, then scored when tomorrow begins{% endif %}.
                   {% if cov is none %}
 
-                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands{% set exp = state_attr(e, "dtaci_coverage_expected_date") %}{% if exp %}: {{ exp }} at the earliest{% endif %}; the day counts below start with the first live band.</small>
+                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}. Realized coverage appears once a statistic has 7 days with live bands{% set exp = state_attr(e, "dtaci_coverage_expected_date") %}{% if exp %}: {{ exp }} at the earliest{% endif %}.</small>
+                  {% endif %}
+                  {% set fi = ((state_attr(e, "dtaci_diagnostics") or {}).get("zones") or {}).get("fi") %}
+                  {% if fi and fi.min_warmup is defined and fi.min_coverage_days == 0 %}
+                  {% set n = state_attr(e, "dtaci_min_n_updates") | int(0) %}
+
+                  **The two coverage charts below are empty for now.** Their first bar comes with scored day {{ fi.min_warmup + 1 }}, now at {{ n }}{% if nxt %}: {{ (as_datetime(nxt) + timedelta(days=fi.min_warmup - n)).strftime("%Y-%m-%d") }} at the earliest{% endif %}. The first {{ fi.min_warmup }} scored days are used to make the first band.
                   {% endif %}
               # Counts, not percentages: a count means something from the first
               # day with a live band, while a percentage of a few days does not.
