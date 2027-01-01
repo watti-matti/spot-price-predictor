@@ -3,8 +3,9 @@
 ## This is the active repository
 
 **All new development happens here.** `HA-spot-price-predictor` (HA-SPP)
-is **frozen**: it is a *public* repository, it was rejected on privacy
-grounds, and its last release is final.
+is **frozen**: it was rejected on privacy grounds, and v2.18.2
+(2027-01-01) is its last release. It is still public, and is to be made
+private (not archived) around 2027-01-15, on the owner's yes.
 
 - **Never push to HA-SPP, and never open a PR there.**
 - **Never plan against HA-SPP's view of the model.** It stops at
@@ -68,11 +69,11 @@ proposing a refit.
 
 ## Privacy and secrets
 
-- **SPP is private for now** (the owner's decision, 2026-12-25) and will
-  be made public again. Never change its visibility without a fresh yes.
-  Treat every push, branch, PR and release as if it were published: it
-  was public before, and all of it becomes readable again. The whole public history passed a privacy
-  audit on 2026-12-09 (see the handoff, section 7, item 1).
+- **SPP and ENP (`energy-needs-planner`) are public** since 2027-01-01.
+  Every push, branch, PR, build log and release can be read by anyone at
+  once. Never change a repository's visibility without a fresh yes from
+  the owner. SPP's history passed a privacy audit on 2026-12-09 (see the
+  handoff, section 7, item 1).
 - Repo-wide privacy guard: **no site identifiers** (hash-checked), no
   non-public e-mail addresses, no Windows `Users` paths, no embedded
   PDFs or image metadata. Private research data goes under the
