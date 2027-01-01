@@ -110,6 +110,8 @@ The first forecast appears within a few minutes. Bias correction needs a few day
 
 Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with four views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and your PV power in W, or the Finnish solar irradiance if you have no PV), **Cost by duration** (D(k) with and without PV), **DtACI** (calibration of the D(k) bands) and **SE1 term** (the FI–SE1 term's live score, showing whether it helps). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
 
+**Suomeksi:** sama näkymä suomenkielisenä on tiedostossa [`docs/yaml_examples/spp_dashboard_fi.yaml`](docs/yaml_examples/spp_dashboard_fi.yaml).
+
 ---
 
 ## Changing settings later

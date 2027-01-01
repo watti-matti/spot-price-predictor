@@ -3,6 +3,9 @@
 # sidebar entry: Forecast · Cost by duration · DtACI · SE1 term
 # ════════════════════════════════════════════════════════════════════════
 #
+# Suomeksi: spp_dashboard_fi.yaml (built from this file by
+# scripts/build_dashboard_fi.py; run it after changing a text here).
+#
 # Every number on these views comes from Spot Price Predictor itself.
 # Nothing reads another integration's entities directly. The published
 # prices come from your Nordpool entity if one is set in the integration,
