@@ -1,0 +1,1485 @@
+# ════════════════════════════════════════════════════════════════════════
+# Spot Price Predictor — esimerkkinäkymä suomeksi: neljä välilehteä
+# Ennuste · Hinta käyttöajan mukaan · DtACI · SE1-termi
+# ════════════════════════════════════════════════════════════════════════
+#
+# Käyttöönotto:
+#   1. Asenna HACSista (Frontend) kortti apexcharts-card.
+#   2. Asetukset → Kojelaudat → Lisää kojelauta → Uusi kojelauta alusta.
+#   3. Avaa kojelauta → kynäkuvake → ⋮ → Raakamuotoinen
+#      määritysten muokkaus (Raw configuration editor).
+#   4. Korvaa koko sisältö tällä tiedostolla ja tallenna.
+#
+# Näkymä toimii oletusasennuksella. Vaatii version v2.23.1 tai uudemman.
+# Aurinkosähkön, myyntihinnan ja DtACI:n tiedot näkyvät vain, jos ne on
+# otettu käyttöön integraation asetuksissa.
+#
+# Tiedosto on tehty englanninkielisestä (spp_dashboard.yaml) ohjelmalla
+# scripts/build_dashboard_fi.py. Älä muokkaa tätä projektissa käsin.
+# ════════════════════════════════════════════════════════════════════════
+title: Spot Price Predictor
+views:
+  # ── View 1: 7-day price forecast ──────────────────────────────────────
+  - title: Ennuste
+    path: forecast
+    icon: mdi:chart-line
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Sähkön hinta, julkaistu ja ennuste (c/kWh)
+              show_states: true
+              colorize_states: true
+            experimental:
+              color_threshold: true
+            graph_span: 7d
+            span:
+              start: day
+            now:
+              show: true
+              label: Nyt
+            apex_config:
+              chart:
+                height: 320
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString('fi-FI', {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                x:
+                  format: ddd dd.MM HH:mm
+            yaxis:
+              - id: price
+                min: ~0
+                decimals: 0
+                apex_config:
+                  forceNiceScale: true
+                  title:
+                    text: Hinta (c/kWh)
+              - id: wind
+                opposite: true
+                min: 0
+                max: ~15
+                decimals: 0
+                apex_config:
+                  title:
+                    text: Tuuli (m/s)
+            series:
+              - entity: sensor.spot_price_predictor_spot_electricity_price
+                name: Nyt
+                transform: return x * 100
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+              - entity: sensor.spot_price_predictor_price_forecast
+                # Read from the current state, not via `attribute:`: the card
+                # takes an attribute from recorded history, and Home Assistant
+                # does not record this sensor's attributes (the forecast list
+                # is over the recorder's 16 KB limit), which showed N/A.
+                name: Ennusteen 7 päivän keskiarvo
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const v = entity.attributes.week_avg_eur_kwh;
+                  return v == null ? [] : [[Date.now(), v * 100]];
+              - entity: sensor.spot_price_predictor_price_forecast
+                # Read from the current state, not via `attribute:`: the card
+                # takes an attribute from recorded history, and Home Assistant
+                # does not record this sensor's attributes (the forecast list
+                # is over the recorder's 16 KB limit), which showed N/A.
+                name: Oman hinnan 7 päivän keskiarvo (aurinkosähkö mukana)
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const v = entity.attributes.week_avg_effective_eur_kwh;
+                  return v == null ? [] : [[Date.now(), v * 100]];
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Ostohinta, ennuste (alue)
+                yaxis_id: price
+                type: line
+                curve: stepline
+                color: 'red'
+                opacity: 0.22
+                stroke_width: 0
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                  in_legend: false
+                extend_to: false
+                data_generator: >
+                  const pts = (entity.attributes.forecast || [])
+                    .filter(f => f.consumer_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
+                    .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_spot_electricity_price
+                name: Ostohinta, julkaistu
+                yaxis_id: price
+                type: area
+                curve: stepline
+                color: 'darkred'
+                opacity: 0.7
+                stroke_width: 2
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                color_threshold:
+                  - value: 5
+                    color: '#16a34a'
+                  - value: 10
+                    color: '#84cc16'
+                  - value: 15
+                    color: '#eab308'
+                  - value: 20
+                    color: '#f97316'
+                  - value: 30
+                    color: '#dc2626'
+                extend_to: false
+                data_generator: >
+                  // 15-min published prices averaged to the hour; the last
+
+                  // hour is closed with an end point so its step is drawn.
+
+                  const tl = entity.attributes.timeline || [];
+
+                  const byHour = {};
+
+                  for (const t of tl) {
+                    const v = Number(t.price_eur_kwh);
+                    if (!t.timestamp || Number.isNaN(v)) continue;
+                    const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
+                    (byHour[h] = byHour[h] || []).push(v);
+                  }
+
+                  const pts = Object.keys(byHour).map(Number).sort((a, b) => a - b)
+                    .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_spot_electricity_selling_price
+                name: Myyntihinta, julkaistu
+                yaxis_id: price
+                type: area
+                curve: stepline
+                color: 'darkgreen'
+                opacity: 0.45
+                stroke_width: 2
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: >
+                  // 15-min published prices averaged to the hour; the last
+
+                  // hour is closed with an end point so its step is drawn.
+
+                  const tl = entity.attributes.timeline || [];
+
+                  const byHour = {};
+
+                  for (const t of tl) {
+                    const v = Number(t.price_eur_kwh);
+                    if (!t.timestamp || Number.isNaN(v)) continue;
+                    const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
+                    (byHour[h] = byHour[h] || []).push(v);
+                  }
+
+                  const pts = Object.keys(byHour).map(Number).sort((a, b) => a - b)
+                    .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Ostohinta, ennuste
+                yaxis_id: price
+                type: line
+                curve: smooth
+                color: 'red'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: >
+                  const pts = (entity.attributes.forecast || [])
+                    .filter(f => f.consumer_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
+                    .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Myyntihinta, ennuste
+                yaxis_id: price
+                type: line
+                curve: smooth
+                color: 'lightgreen'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: >
+                  const pts = (entity.attributes.forecast || [])
+                    .filter(f => f.sell_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
+                    .map(f => [new Date(f.timestamp).getTime(), f.sell_eur_kwh * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Tuuli 120 m korkeudessa (Suomen tuulipuistoilla painotettu)
+                yaxis_id: wind
+                type: line
+                curve: smooth
+                color: '#facc15'
+                stroke_width: 3
+                unit: m/s
+                float_precision: 1
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.wind != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.wind]);
+
+          # With PV set up: this household's own PV power (W), from the PV
+          # forecast sensor given in the settings or SPP's estimate for the
+          # panels. Only one of these two cards is shown at a time: a card
+          # cannot change its axis unit.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.spot_price_predictor_pv_power_forecast
+                state_not: [unavailable, unknown]
+            card:
+                type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Suomen lämpötila ja oman aurinkosähkötehosi ennuste (W)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Nyt
+                apex_config:
+                  chart:
+                    height: 220
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString('fi-FI', {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: temp
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Lämpötila (°C)
+                  - id: pv
+                    opposite: true
+                    min: 0
+                    decimals: 0
+                    apex_config:
+                      forceNiceScale: true
+                      title:
+                        text: Aurinkosähköteho (W)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Lämpötila (Suomen painotettu keskiarvo)
+                    yaxis_id: temp
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: °C
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.temp != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Oma aurinkosähköteho, ennuste (tuntikeskiarvo)
+                    yaxis_id: pv
+                    type: area
+                    curve: smooth
+                    color: '#f59e0b'
+                    opacity: 0.3
+                    stroke_width: 2
+                    unit: W
+                    float_precision: 0
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      // null = no forecast for that hour, which is not zero
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.pv_power_w != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.pv_power_w]);
+
+          # Without PV: the Finnish average irradiance (W/m²), a model input.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.spot_price_predictor_pv_power_forecast
+                state: [unavailable, unknown]
+            card:
+                type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Suomen lämpötila ja auringon säteily (ennusteen lähtötiedot)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Nyt
+                apex_config:
+                  chart:
+                    height: 220
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString('fi-FI', {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: temp
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Lämpötila (°C)
+                  - id: solar
+                    opposite: true
+                    min: 0
+                    max: ~400
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Auringon säteily (W/m²)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Lämpötila (Suomen painotettu keskiarvo)
+                    yaxis_id: temp
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: °C
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.temp != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Auringon säteily (Suomen painotettu keskiarvo)
+                    yaxis_id: solar
+                    type: area
+                    curve: smooth
+                    color: '#f59e0b'
+                    opacity: 0.3
+                    stroke_width: 2
+                    unit: W/m²
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.solar != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.solar]);
+
+  # ── View 2: daily cost by usage duration ─────────────────────────────
+  # D(k) = the average price of a day's k cheapest (or priciest) hours:
+  # what running a k-hour load at the best (or worst) time would cost.
+  # Days whose prices are published use the published prices. One dot per
+  # day, at midday; lines stop at the last day SPP has a full 24 hours for.
+  # Two charts with the same five lines and colours: the price you pay
+  # without PV, and with PV (own production valued at the selling price).
+  # Both share one y-axis scale (an invisible series spans both charts'
+  # values), so the same height means the same price in both.
+  # Delete the second chart if you have no PV: its lines are empty.
+  - title: Hinta käyttöajan mukaan
+    path: cost-by-duration
+    icon: mdi:cash-multiple
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Päivän hinta käyttöajan mukaan (c/kWh)
+            graph_span: 7d
+            span:
+              start: day
+            apex_config:
+              chart:
+                height: 300
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              markers:
+                size: [6, 6, 6, 6, 6, 0]
+                strokeWidth: 0
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString('fi-FI', {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                enabledOnSeries: [0, 1, 2, 3, 4]
+                x:
+                  format: dddd dd.MM
+            yaxis:
+              - id: dk
+                min: ~0
+                decimals: 0
+                apex_config:
+                  forceNiceScale: true
+            series:
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Kalleimmat 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#dc2626'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_peak_eur_kwh', CORRECTED = 'dk_peak_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Päivän keskiarvo (24 h)
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#7c3aed'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 24;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Halvimmat 8 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#2563eb'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 8;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Halvimmat 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#d97706'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Halvin 1 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#059669'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 1;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              # Invisible: two points spanning the lowest and highest value of
+              # BOTH cost charts (with and without PV). It is the same in both
+              # charts, so both get the same y-axis scale.
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Yhteinen asteikko
+                yaxis_id: dk
+                type: line
+                color: transparent
+                stroke_width: 0
+                show:
+                  legend_value: false
+                  in_legend: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh',
+                                  'dk_cheap_corrected_eur_kwh', 'dk_peak_corrected_eur_kwh',
+                                  'dk_cheap_pv_corrected_eur_kwh', 'dk_peak_pv_corrected_eur_kwh'];
+                  const days = entity.attributes.daily_forecast || [];
+                  const vals = [];
+                  for (const d of days) for (const f of FIELDS)
+                    for (const v of (d[f] || [])) if (Number.isFinite(v)) vals.push(v * 100);
+                  if (!days.length || !vals.length) return [];
+                  const t0 = new Date(days[0].date + 'T12:00:00').getTime();
+                  const t1 = new Date(days[days.length - 1].date + 'T12:00:00').getTime();
+                  return [[t0, Math.min(...vals)], [t1, Math.max(...vals)]];
+
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Päivän hinta käyttöajan mukaan, aurinkosähkö mukana (c/kWh)
+            graph_span: 7d
+            span:
+              start: day
+            apex_config:
+              chart:
+                height: 300
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              markers:
+                size: [6, 6, 6, 6, 6, 0]
+                strokeWidth: 0
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString('fi-FI', {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                enabledOnSeries: [0, 1, 2, 3, 4]
+                x:
+                  format: dddd dd.MM
+            yaxis:
+              - id: dk
+                min: ~0
+                decimals: 0
+                apex_config:
+                  forceNiceScale: true
+            series:
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Kalleimmat 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#dc2626'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_peak_pv_eur_kwh', CORRECTED = 'dk_peak_pv_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Päivän keskiarvo (24 h)
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#7c3aed'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 24;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Halvimmat 8 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#2563eb'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 8;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Halvimmat 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#d97706'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Halvin 1 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#059669'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 1;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              # Invisible: two points spanning the lowest and highest value of
+              # BOTH cost charts (with and without PV). It is the same in both
+              # charts, so both get the same y-axis scale.
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Yhteinen asteikko
+                yaxis_id: dk
+                type: line
+                color: transparent
+                stroke_width: 0
+                show:
+                  legend_value: false
+                  in_legend: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh',
+                                  'dk_cheap_corrected_eur_kwh', 'dk_peak_corrected_eur_kwh',
+                                  'dk_cheap_pv_corrected_eur_kwh', 'dk_peak_pv_corrected_eur_kwh'];
+                  const days = entity.attributes.daily_forecast || [];
+                  const vals = [];
+                  for (const d of days) for (const f of FIELDS)
+                    for (const v of (d[f] || [])) if (Number.isFinite(v)) vals.push(v * 100);
+                  if (!days.length || !vals.length) return [];
+                  const t0 = new Date(days[0].date + 'T12:00:00').getTime();
+                  const t1 = new Date(days[days.length - 1].date + 'T12:00:00').getTime();
+                  return [[t0, Math.min(...vals)], [t1, Math.max(...vals)]];
+
+  # ── View 3: DtACI calibration diagnostics ────────────────────────────
+  # Needs the integration's `enable_dtaci_dk` option. Reads
+  # sensor.spot_price_predictor_duration_forecast.
+  #
+  # Layout: key figures, days inside/outside the band per k for D_cheap and
+  # D_peak, band half-width per k, per-k bias, a reconciliation table for seven statistics and the
+  # threshold reference. Differences from the pre-v2.22.3 card, kept on
+  # purpose:
+  #   * "Realized" is the MEASURED coverage since v2.22.3. Every figure shows
+  #     "–" instead of a template error while it is missing, and a short
+  #     status line explains a cold start until coverage exists.
+  #   * Charts map k onto the hours of today: apexcharts-card has only a time
+  #     axis, so a category axis or {x, y} points render nothing.
+  #   * Coverage per k is charted as day counts. The percentage is empty for
+  #     12 scored days and then moves in steps of 1/7, and the level DtACI
+  #     aims for is near 90 % at every k, so neither made a useful chart.
+  #   * The neighbour-zone table is gone: DtACI is FI-only since v2.11.8.
+  #
+  # Renders DtACI diagnostics directly from
+  # `sensor.spot_price_predictor_duration_forecast`'s diagnostic attributes.
+  # Requires the integration's `enable_dtaci_dk` toggle to be on.
+  #
+  # Required HACS frontend cards:
+  #   * apexcharts-card  (per-k coverage / width plots)
+  #   * markdown card    (KPI tiles + descriptions; built into HA)
+  #
+  # Sensor attributes consumed (all under
+  # `state_attr('sensor.spot_price_predictor_duration_forecast', '<key>')`):
+  #
+  #   dtaci_diagnostics          full per-zone dict, indexed [zones][<zone>]
+  #   dtaci_target_coverage      0.9
+  #   dtaci_fi_mean_coverage     REALISED coverage: share of the last (up to)
+  #                              30 warm days whose actual fell inside the
+  #                              band, averaged over the statistics that have
+  #                              at least 7 such days; null before that
+  #   dtaci_fi_coverage_instances  how many of the 48 have a realised figure
+  #   dtaci_fi_coverage_days     fewest warm days recorded by any statistic
+  #   dtaci_fi_mean_adaptive_level  1 - alpha: the level the calibrator is
+  #                              currently aiming for. A working parameter,
+  #                              NOT a measured coverage (v2.22.3)
+  #   dtaci_fi_mean_width_eur_kwh
+  #   dtaci_fi_warm_instances    n_updates >= min_warmup
+  #   dtaci_fi_total_instances   48   (24 cheap + 24 peak — schema since v2.5.1)
+  #   dtaci_coverage_expected_date  earliest day a realised coverage can
+  #                              appear if no day is missed (v2.22.10)
+  #   dtaci_cold_started_at      ISO timestamp of the last model-change reset,
+  #                              or None if the bundles were never invalidated
+  #
+  # Per-zone breakdown lives at
+  #   dtaci_diagnostics.zones.<zone>.per_k.<direction>.<k>.<param>
+  # where direction ∈ {cheap, peak}, k ∈ 1..24, param ∈
+  #   coverage (realised, null until 7 warm days), coverage_days,
+  #   coverage_days_inside (days whose actual fell inside the band, v2.22.11),
+  #   adaptive_level, alpha_agg, bias_ema, dominant_gamma,
+  #   weight_entropy_bits, half_width, n_updates, bias_warm
+  # ============================================================
+  - title: DtACI
+    path: dtaci
+    icon: mdi:gauge
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: vertical-stack
+            grid_options:
+              columns: 15
+              rows: auto
+            cards:
+              - type: markdown
+                content: |
+                  ## DtACI-kalibrointi  ·  Suomi
+                  Oppii toteutuneista hinnoista, kuinka paljon ennuste voi erehtyä (adaptiivinen konforminen päättely). Päivittyy kerran päivässä.
+                  {% set e = "sensor.spot_price_predictor_duration_forecast" %}
+                  {% set tgt = state_attr(e, "dtaci_target_coverage") %}
+                  {% set cov = state_attr(e, "dtaci_fi_mean_coverage") %}
+                  {% set wid = state_attr(e, "dtaci_fi_mean_width_eur_kwh") %}
+                  {% set warm = (state_attr(e, "dtaci_fi_warm_instances") or 0) > 0 %}
+
+                  |  |  |  |  |
+                  |---|---|---|---|
+                  | **Tavoite** | **{{ ((tgt * 100) | round(0) | int) ~ " %" if tgt is not none else "–" }}** | **Toteutunut peittävyys** | **{{ ((cov * 100) | round(1)) ~ " %" if cov is not none else "kerätään tietoja" }}** |
+                  | **Keskileveys** | **{{ ((wid * 100) | round(2)) ~ " c/kWh" if wid is not none and warm else "kerätään tietoja" }}** | **Valmiina** | **{{ state_attr(e, "dtaci_fi_warm_instances") if state_attr(e, "dtaci_fi_warm_instances") is not none else "–" }} / {{ state_attr(e, "dtaci_fi_total_instances") if state_attr(e, "dtaci_fi_total_instances") is not none else "–" }}** |
+                  {% set nxt = state_attr(e, "dtaci_next_update_date") %}
+                  {% set last = state_attr(e, "dtaci_last_scored_date") %}
+
+                  **Päivittäinen päivitys:** {{ "päivityksiä tähän mennessä " ~ (state_attr(e, "dtaci_min_n_updates") if state_attr(e, "dtaci_min_n_updates") is not none else "–") }} · viimeksi pisteytetty päivä {{ last or "ei vielä" }} · {% if nxt %}seuraava päivitys, kun {{ nxt }} alkaa (päivän ennuste on tallessa){% elif state_attr(e, "dtaci_pending_dates") is none %}tilatieto vaatii version v2.22.8{% else %}ennustetta ei ole vielä tallessa: huominen tallennetaan ensimmäisessä päivityksessä ennen noin klo 13.45 ja pisteytetään, kun huominen alkaa{% endif %}.
+                  {% set fi = ((state_attr(e, "dtaci_diagnostics") or {}).get("zones") or {}).get("fi") %}
+                  {% if cov is none %}
+
+                  <small>{{ ("vaihteluväli on käytössä " ~ fi.n_warm_instances ~ "/" ~ fi.n_total_instances ~ " tunnusluvulla") if fi else "DtACI ei ole käytössä tai ensimmäistä päivitystä ei ole vielä tehty" }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · aloitettu alusta {{ cold[:10] }}, koska hintamalli muuttui{% endif %}.</small>
+                  {% endif %}
+                  {% if fi and fi.min_warmup is defined and cov is none %}
+                  {% set n = state_attr(e, "dtaci_min_n_updates") | int(0) %}
+                  {% set steps = [
+                    ("Vaihteluvälin puolileveys ja diagnostiikkataulukko", fi.min_warmup),
+                    ("Kaaviot päivistä vaihteluvälin sisällä ja ulkopuolella", fi.min_warmup + 1),
+                    ("Harhan korjaus käytössä ennusteessa", fi.bias_warmup_steps),
+                    ("Toteutunut peittävyys prosentteina", fi.min_warmup + fi.coverage_min_days),
+                  ] %}
+
+                  ### ⏳ Kerätään tietoja: {{ n }} {{ "päivä" if n == 1 else "päivää" }} pisteytetty
+                  Kaaviot tulevat näkyviin, kun niissä on näytettävää.
+
+                  | Tulee näkyviin | Pisteytettyjä päiviä | Aikaisintaan |
+                  |---|---|---|
+                  {% for name, need in steps if n < need -%}
+                  | {{ name }} | {{ n }} / {{ need }} | {{ (as_datetime(nxt) + timedelta(days=need - n - 1)).strftime("%Y-%m-%d") if nxt else "–" }} |
+                  {% endfor %}
+                  {% if states("sensor.spot_price_predictor_dtaci_scored_days") in ("unknown", "unavailable") %}
+
+                  **Kaaviot vaativat SPP:n version v2.23.1 tai uudemman.** Vanhemmassa versiossa ne pysyvät piilossa.
+                  {% endif %}
+                  {% endif %}
+              # Cards without data are hidden, not drawn empty or at zero. The
+              # thresholds are scored days: the first band exists after 5, the
+              # first day is checked against it at 6.
+              #
+              # Counts, not percentages: a count means something from the first
+              # day with a live band, while a percentage of a few days does not.
+              # Full green = the band held every day; about 1 day in 10 should
+              # be orange at the 90 % target.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 5
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "D_cheap(k): päivät, joina toteutunut hinta osui vaihteluväliin"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    stacked: true
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' päivä' : ' päivää'); }
+                      # Under apex_config on purpose: the card's own `yaxis` scales to
+                      # the tallest single series and would clip the stack.
+                      yaxis:
+                        min: 0
+                        forceNiceScale: true
+                        title:
+                          text: päiviä (enintään 30 viimeistä)
+                        labels:
+                          formatter: |
+                            EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: vaihteluvälin sisällä
+                        type: column
+                        color: '#1D9E75'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : inside];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: vaihteluvälin ulkopuolella
+                        type: column
+                        color: '#D9480F'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
+                          });
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 5
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "D_peak(k): päivät, joina toteutunut hinta osui vaihteluväliin"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    stacked: true
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' päivä' : ' päivää'); }
+                      # Under apex_config on purpose: the card's own `yaxis` scales to
+                      # the tallest single series and would clip the stack.
+                      yaxis:
+                        min: 0
+                        forceNiceScale: true
+                        title:
+                          text: päiviä (enintään 30 viimeistä)
+                        labels:
+                          formatter: |
+                            EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: vaihteluvälin sisällä
+                        type: column
+                        color: '#1D9E75'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : inside];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: vaihteluvälin ulkopuolella
+                        type: column
+                        color: '#D9480F'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
+                          });
+              # Exists from the first scored day, before any band is published.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "Vaihteluvälin puolileveys k:n mukaan (± kuluttajahinta c/kWh)"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : '± ' + val.toFixed(2) + ' c/kWh'; }
+                      yaxis:
+                        min: 0
+                        decimalsInFloat: 1
+                        title:
+                          text: ± c/kWh
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: D_cheap
+                        type: column
+                        color: '#0EA5E9'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: D_peak
+                        type: column
+                        color: '#EF4444'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
+                          });
+              # The bias is a real measurement from the first scored day, so its chart
+              # stays visible, marked provisional until the correction is applied.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    below: 7
+                card:
+                    type: markdown
+                    content: |
+                      ⏳ **Alla oleva harha on alustava:** mitattu {{ states("sensor.spot_price_predictor_dtaci_scored_days") }} päivältä, kun tarvitaan 7. Sitä ei vielä käytetä ennusteen korjaamiseen.
+              - type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Ennusteen harha k:n mukaan (kuluttajahinta c/kWh)
+                graph_span: 24h
+                span:
+                  start: day
+                apex_config:
+                  chart:
+                    height: 420px
+                  dataLabels:
+                    enabled: false
+                  stroke:
+                    show: true
+                    width: 1
+                  xaxis:
+                    labels:
+                      datetimeUTC: false
+                      formatter: |
+                        EVAL: function (value, timestamp) {
+                          var ms = (timestamp != null) ? timestamp : value;
+                          return 'k=' + (new Date(ms).getHours() + 1);
+                        }
+                  yaxis:
+                    decimalsInFloat: 2
+                series:
+                  - entity: sensor.spot_price_predictor_duration_forecast
+                    name: D_cheap
+                    type: column
+                    color: '#0EA5E9'
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      const diag = entity.attributes.dtaci_diagnostics;
+                      if (!diag || !diag.zones || !diag.zones.fi) return [];
+                      const per = diag.zones.fi.per_k.cheap;
+                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                      return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                        base + (k - 1) * 3600000,
+                        per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
+                      ]);
+                  - entity: sensor.spot_price_predictor_duration_forecast
+                    name: D_peak
+                    type: column
+                    color: '#EF4444'
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      const diag = entity.attributes.dtaci_diagnostics;
+                      if (!diag || !diag.zones || !diag.zones.fi) return [];
+                      const per = diag.zones.fi.per_k.peak;
+                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                      return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                        base + (k - 1) * 3600000,
+                        per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
+                      ]);
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: markdown
+                    content: |
+                      {% set d = state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_diagnostics") %}
+                      {% set pk = d.zones.fi.per_k if (d and d.zones and d.zones.fi and d.zones.fi.per_k) else none %}
+                      {% if pk %}
+                      {% set series = [
+                        ("Halvimmat(1)", pk.cheap[1]),
+                        ("Halvimmat(4)", pk.cheap[4]),
+                        ("Halvimmat(8)", pk.cheap[8]),
+                        ("Keskiarvo(24)", pk.cheap[24]),
+                        ("Kalleimmat(8)", pk.peak[8]),
+                        ("Kalleimmat(4)", pk.peak[4]),
+                        ("Kalleimmat(1)", pk.peak[1]),
+                      ] %}
+                      ### D(k)-diagnostiikka · Suomi
+
+                      | Suure |{% for name, s in series %} {{ name }} |{% endfor %}
+                      |---|{% for name, s in series %}---:|{% endfor %}
+                      | päivityksiä |{% for name, s in series %} {{ s.n_updates if s else "–" }} |{% endfor %}
+                      | harhan korjaus käytössä? |{% for name, s in series %} {{ ("✅" if s.bias_warm else "🟡") if s else "–" }} |{% endfor %}
+                      | peittävyys % |{% for name, s in series %} {{ ((s.coverage * 100) | round(1)) if s and s.coverage is not none else ("⏳ " ~ s.coverage_days ~ "/7 päivää" if s else "–") }} |{% endfor %}
+                      | α_agg (→0.10) |{% for name, s in series %} {{ (s.alpha_agg | round(3)) if s and s.alpha_agg is not none else "–" }} |{% endfor %}
+                      | harha c/kWh |{% for name, s in series %} {{ ((s.bias_ema * 100) | round(2)) if s and s.bias_ema is not none else "–" }} |{% endfor %}
+                      | hallitseva γ |{% for name, s in series %} `{{ s.dominant_gamma if s else "–" }}` |{% endfor %}
+                      | entropia, bittiä |{% for name, s in series %} {{ (s.weight_entropy_bits | round(2)) if s and s.weight_entropy_bits is not none else "–" }} |{% endfor %}
+                      | puolileveys c/kWh |{% for name, s in series %} {{ ((s.half_width * 100) | round(2)) if s and s.half_width is not none else "–" }} |{% endfor %}
+                      {% else %}
+                      Odotetaan ensimmäistä pisteytystä. Jokainen päivä, jolta on sekä ennuste että
+                      toteutunut hinta, lisää yhden päivityksen. Alkuvaihe kestää noin 14 päivää.
+                      {% endif %}
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: markdown
+                    content: |
+                      ### Raja-arvot
+
+                      | Suure | Kunnossa | Varoitus | Hälytys | Lähde |
+                      |---|---|---|---|---|
+                      | Peittävyys | ≥ 87 % | 85–87 % | < 85 % yli 7 pv | G&C 2024 |
+                      | \|harha\| | < 1 c/kWh | 1–3 c/kWh | > 3 c/kWh | Uniejewski 2016 |
+                      | \|alpha_agg − α\| | < 0.02 | 0.02–0.05 | > 0.05 jatkuvasti | G&C 2024 |
+                      | Hallitseva γ | < 0.003 | 0.02–0.05 | > 0.05 / 10× hyppäys | G&C 2024 §4 |
+                      | Leveyssuhde | 0.5–2× perustaso | — | > 2× / < 0.5× | G&R 2007 |
+                      | Painojen entropia | < 1.5 bittiä | 1.5–3 bittiä | > 3 bittiä (enintään ≈ 3.91, kun M=15) | CBL 2006 |
+
+                      Lähteet: Gibbs & Candès JMLR 25 (2024) · Uniejewski et al.
+                      Energy Economics 2016 · Gneiting & Raftery JASA 2007 ·
+                      Cesa-Bianchi & Lugosi 2006.
+
+  # ── View 4: FI–SE1 term, live score ──────────────────────────────────
+  # v2.22.0 adds an FI–SE1 price-coupling term, on by default since
+  # v2.23.0. In shadow mode the forecast in use is the one WITHOUT the
+  # term. In both modes the two are issued and scored against the
+  # published price every day. Reads
+  # sensor.spot_price_predictor_price_forecast:
+  #   se1_term  {mode, applied, reason, score}; score has `since`,
+  #             `pending_days` and, per segment (all, top = published
+  #             >= 123.5 EUR/MWh, lead_day_1..7): hours, mae_without,
+  #             mae_with, change_pct, bias_without, bias_with
+  #   forecast  rows with se1_eur_mwh, fi_with_se1_eur_mwh,
+  #             fi_without_se1_eur_mwh while the term runs, and
+  #             published_spot_eur_mwh once the day's prices are out.
+  # The term helps when, over at least four weeks, all hours are better
+  # and the top hours no more than 2 % worse (docs/PLAN_SE1_TERM.md).
+  - title: SE1-termi
+    path: se1
+    icon: mdi:scale-balance
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: vertical-stack
+            grid_options:
+              columns: 15
+              rows: auto
+            cards:
+              - type: markdown
+                content: |
+                  ## Suomen ja SE1:n kytkentätermi · tulokset käytössä
+                  {%- set t = state_attr("sensor.spot_price_predictor_price_forecast", "se1_term") or {} %}
+                  {%- set s = t.get("score") or {} %}
+                  {%- set a = s.get("all") or {} %}
+                  {%- set top = s.get("top") or {} %}
+                  {%- set days = ((as_timestamp(now()) - as_timestamp((s.get("since") or "")[:10] ~ "T00:00:00+00:00")) / 86400) | int if s.get("since") else 0 %}
+                  **Tila:** {{ {"on": "käytössä", "shadow": "varjotila", "off": "pois"}.get(t.get("mode"), "–") }} · **tässä päivityksessä:** {{ "laskettu" if t.get("applied") else "ei laskettu" }}{% if t.get("reason") %} ({{ t.get("reason") }}){% endif %}
+
+                  Pisteytetty alkaen {{ (s.get("since") or "")[:10] if s.get("since") else "–" }} ({{ days }} päivää) · {{ s.get("pending_days") or 0 }} ennustepäivää odottaa vielä toteutunutta hintaa.
+
+                  | Onko termistä hyötyä? | Vaatimus | Nyt | |
+                  |---|---|---|---|
+                  | Pisteytetty aika | ≥ 28 päivää | {{ days }} päivää | {{ "✅" if days >= 28 else "⏳" }} |
+                  | Kaikki tunnit, MAE:n muutos | < 0 % | {{ (a.get("change_pct") ~ " %") if a.get("change_pct") is not none else "–" }} | {{ "–" if a.get("change_pct") is none else ("✅" if a.get("change_pct") < 0 else "❌") }} |
+                  | Kalliit tunnit, MAE:n muutos | ≤ +2 % | {{ (top.get("change_pct") ~ " %") if top.get("change_pct") is not none else "–" }} | {{ "–" if top.get("change_pct") is none else ("✅" if top.get("change_pct") <= 2 else "❌") }} |
+
+                  | Ryhmä | Tunteja | MAE ilman | MAE kanssa | Muutos | Harha ilman | Harha kanssa |
+                  |---|--:|--:|--:|--:|--:|--:|
+                  {%- for seg in ["all", "top", "lead_day_1", "lead_day_2", "lead_day_3", "lead_day_4", "lead_day_5", "lead_day_6", "lead_day_7"] %}
+                  {%- set r = s.get(seg) or {} %}
+                  | {{ {"all": "kaikki", "top": "kalliit"}.get(seg, seg | replace("lead_day_", "päivä ")) }} | {{ r.get("hours") or 0 }} | {{ r.get("mae_without") if r.get("mae_without") is not none else "–" }} | {{ r.get("mae_with") if r.get("mae_with") is not none else "–" }} | {{ (r.get("change_pct") ~ " %") if r.get("change_pct") is not none else "–" }} | {{ r.get("bias_without") if r.get("bias_without") is not none else "–" }} | {{ r.get("bias_with") if r.get("bias_with") is not none else "–" }} |
+                  {%- endfor %}
+
+                  <small>MAE (keskimääräinen virhe) ja harha yksikössä EUR/MWh julkaistuun spot-hintaan verrattuna; harha = ennuste − julkaistu. Kalliit = tunnit, joiden julkaistu hinta on ≥ 123.5 EUR/MWh.</small>
+              - type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Suomen ennuste SE1-termin kanssa ja ilman (EUR/MWh)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Nyt
+                apex_config:
+                  chart:
+                    height: 320
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString('fi-FI', {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: price
+                    decimals: 0
+                    apex_config:
+                      forceNiceScale: true
+                      title:
+                        text: Spot (EUR/MWh)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: Julkaistu spot-hinta
+                    type: area
+                    curve: smooth
+                    color: '#6b7280'
+                    stroke_width: 1
+                    opacity: 0.35
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.published_spot_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.published_spot_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: Suomen ennuste ilman termiä
+                    type: line
+                    curve: smooth
+                    color: '#dc2626'
+                    stroke_width: 3
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.fi_without_se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.fi_without_se1_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: Suomen ennuste termin kanssa
+                    type: line
+                    curve: smooth
+                    color: '#7c3aed'
+                    stroke_width: 3
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.fi_with_se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.fi_with_se1_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: SE1-ennuste
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.se1_eur_mwh]);
