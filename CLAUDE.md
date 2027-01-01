@@ -28,8 +28,8 @@ generations differ:
 
 | checkout | ships |
 |---|---|
-| local main checkout | v2.23.0 — pulled 2026-12-25; pull again after each release, it does not follow `origin/main` by itself |
-| this worktree | v2.23.0: v2.21.0 neighbour wind + v2.22.0 SE1 term (on by default since v2.23.0), fed the whole origin day's weather since v2.22.2; v2.22.3–v2.22.4 changed only calibration reporting (measured DtACI and fan coverage), v2.22.5 keeps DtACI's pending D(k) forecasts across restarts, v2.22.6 the last 24 h of forecast rows, v2.22.7 publishes DtACI's bias-corrected D(k) (`*_corrected_*` keys) with the D(k) bias correctors on the CMA → EMA warm-up, v2.22.8 reports DtACI's pending, next and last-scored days, v2.22.9 counts a Finnish date as published only when all its hours are, v2.22.10 takes the DtACI warm-up status from its own count of scored days and adds `dtaci_coverage_expected_date`, v2.22.11 adds `coverage_days_inside` per D(k) statistic, v2.22.12 estimates PV from the irradiance at Home Assistant's location (so PV-aware prices differ from earlier releases), adds `pv_power_w` and makes the published-price sensors work without Nordpool, v2.22.13 builds the PV-aware D(k) from published prices where known, v2.22.14 keeps the calibration over a restart with unreadable model files and saves the pending hourly forecasts, and v2.22.15 keeps one calibration history per SE1 setting, none of them the model artifacts (all released) |
+| local main checkout | v2.23.1 — pulled 2027-01-01; pull again after each release, it does not follow `origin/main` by itself |
+| this worktree | v2.23.1: v2.21.0 neighbour wind + v2.22.0 SE1 term (on by default since v2.23.0), fed the whole origin day's weather since v2.22.2; v2.22.3–v2.22.4 changed only calibration reporting (measured DtACI and fan coverage), v2.22.5 keeps DtACI's pending D(k) forecasts across restarts, v2.22.6 the last 24 h of forecast rows, v2.22.7 publishes DtACI's bias-corrected D(k) (`*_corrected_*` keys) with the D(k) bias correctors on the CMA → EMA warm-up, v2.22.8 reports DtACI's pending, next and last-scored days, v2.22.9 counts a Finnish date as published only when all its hours are, v2.22.10 takes the DtACI warm-up status from its own count of scored days and adds `dtaci_coverage_expected_date`, v2.22.11 adds `coverage_days_inside` per D(k) statistic, v2.22.12 estimates PV from the irradiance at Home Assistant's location (so PV-aware prices differ from earlier releases), adds `pv_power_w` and makes the published-price sensors work without Nordpool, v2.22.13 builds the PV-aware D(k) from published prices where known, v2.22.14 keeps the calibration over a restart with unreadable model files and saves the pending hourly forecasts, v2.22.15 keeps one calibration history per SE1 setting, and v2.23.1 adds the DtACI Scored Days sensor and hides dashboard charts without data, none of them the model artifacts (all released) |
 
 Several study numbers differ *only* because of this. **Always state
 which generation a figure came from**, and pair every artifact with its
@@ -68,8 +68,10 @@ proposing a refit.
 
 ## Privacy and secrets
 
-- **SPP is public** (since 2026-10-04), so every push, branch, PR and
-  release is published. The whole public history passed a privacy
+- **SPP is private for now** (the owner's decision, 2026-12-25) and will
+  be made public again. Never change its visibility without a fresh yes.
+  Treat every push, branch, PR and release as if it were published: it
+  was public before, and all of it becomes readable again. The whole public history passed a privacy
   audit on 2026-12-09 (see the handoff, section 7, item 1).
 - Repo-wide privacy guard: **no site identifiers** (hash-checked), no
   non-public e-mail addresses, no Windows `Users` paths, no embedded
