@@ -1,0 +1,1539 @@
+# ════════════════════════════════════════════════════════════════════════
+# Spot Price Predictor — example dashboard: four views under one
+# sidebar entry: Forecast · Cost by duration · DtACI · SE1 term
+# ════════════════════════════════════════════════════════════════════════
+#
+# Suomeksi: spp_dashboard_fi.yaml (built from this file by
+# scripts/build_dashboard_fi.py; run it after changing a text here).
+#
+# Every number on these views comes from Spot Price Predictor itself.
+# Nothing reads another integration's entities directly. The published
+# prices come from your Nordpool entity if one is set in the integration,
+# and otherwise from the published prices the integration fetches itself.
+# Every view works on a default installation; what is not set up (PV,
+# PV selling, DtACI) is simply empty. Needs v2.22.12 or later.
+#
+# You do not need this file: SPP makes the same dashboard itself when you
+# choose its language in SPP's settings. Use this one to edit it.
+#
+# How to use:
+#   A. As a dashboard: Settings → Dashboards → Add Dashboard → New
+#      dashboard from scratch → ⋮ → Edit → ⋮ → Raw configuration editor →
+#      replace everything with this file → Save.
+#   B. In an existing dashboard: Add Card → Manual, and paste one card from
+#      under `views[n].cards[0]` (or copy a whole view into your `views:`).
+#
+# Requires: custom:apexcharts-card (HACS → Frontend).
+#
+# A chart missing or empty although its data exists? Home Assistant may have
+# put your area's name into the id of a sensor that an update added, e.g.
+# sensor.home_spot_price_predictor_pv_power_forecast. Open the sensor →
+# settings → Entity ID, and remove the area's name.
+#
+# Entities (default names; rename here if yours differ):
+#   sensor.spot_price_predictor_price_forecast
+#       forecast[]: timestamp, consumer_eur_kwh, sell_eur_kwh*, wind, temp,
+#                   solar, pv_power_w*; week_avg_eur_kwh, week_avg_effective_eur_kwh*
+#       se1_term and the forecast rows' SE1 fields (SE1 term view; see
+#                   the comment above that view)
+#   sensor.spot_price_predictor_spot_electricity_price
+#       timeline[]: published consumer price (spot + margin + transfer +
+#                   tax + VAT), today and, after ~14:00, tomorrow
+#   sensor.spot_price_predictor_spot_electricity_selling_price
+#       timeline[]: published selling price (spot − PV commission);
+#                   empty until PV selling is enabled
+#   sensor.spot_price_predictor_duration_forecast
+#       dtaci_* attributes (DtACI view; see the comment above that view)
+#       daily_forecast[]: date, dk_cheap_eur_kwh[24], dk_peak_eur_kwh[24],
+#                         dk_cheap_pv_eur_kwh[24]*, dk_peak_pv_eur_kwh[24]*,
+#                         and with DtACI their *_corrected_* variants
+#       The cost charts plot the DtACI bias-corrected D(k) where it is
+#       published (forecast days whose prices are not yet out) and the
+#       raw D(k) otherwise, matching what Energy Needs Planner plans on.
+#   sensor.spot_price_predictor_pv_power_forecast
+#       this household's PV power now (W); unavailable without PV, which
+#       selects between the PV power and the Finnish irradiance chart
+#   * present only when PV is configured. Without PV those series are
+#     simply empty and the "own price" header shows no value.
+#
+# Honesty rules these views keep:
+#   • The published price and the forecast are separate series. The
+#     forecast is never spliced onto the published price, so where both
+#     exist you can see how far off the forecast was.
+#   • Prices are not clipped at zero. Negative published prices show as
+#     negative.
+#   • Every line stops where its data ends (`extend_to: false`). By default
+#     apexcharts-card draws the last value flat to the end of the window,
+#     which would invent prices that do not exist.
+#   • Legends show names only (`legend_value: false`). Their default value
+#     is the series' last point, i.e. a price at the end of the window,
+#     which reads as if it were current. Current figures are in the header.
+#   • Published prices arrive in 15-minute steps; they are averaged to
+#     the hour so they compare like with like against the hourly forecast.
+# ════════════════════════════════════════════════════════════════════════
+title: Spot Price Predictor
+views:
+  # ── View 1: 7-day price forecast ──────────────────────────────────────
+  - title: Forecast
+    path: forecast
+    icon: mdi:chart-line
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Electricity price, published and forecast (c/kWh)
+              show_states: true
+              colorize_states: true
+            experimental:
+              color_threshold: true
+            graph_span: 7d
+            span:
+              start: day
+            now:
+              show: true
+              label: Now
+            apex_config:
+              chart:
+                height: 320
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                x:
+                  format: ddd dd.MM HH:mm
+            yaxis:
+              - id: price
+                min: ~0
+                decimals: 0
+                apex_config:
+                  forceNiceScale: true
+                  title:
+                    text: Price (c/kWh)
+              - id: wind
+                opposite: true
+                min: 0
+                max: ~15
+                decimals: 0
+                apex_config:
+                  title:
+                    text: Wind (m/s)
+            series:
+              - entity: sensor.spot_price_predictor_spot_electricity_price
+                name: Now
+                transform: return x * 100
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+              - entity: sensor.spot_price_predictor_price_forecast
+                # Read from the current state, not via `attribute:`: the card
+                # takes an attribute from recorded history, and Home Assistant
+                # does not record this sensor's attributes (the forecast list
+                # is over the recorder's 16 KB limit), which showed N/A.
+                name: Forecast 7-day average
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const v = entity.attributes.week_avg_eur_kwh;
+                  return v == null ? [] : [[Date.now(), v * 100]];
+              - entity: sensor.spot_price_predictor_price_forecast
+                # Read from the current state, not via `attribute:`: the card
+                # takes an attribute from recorded history, and Home Assistant
+                # does not record this sensor's attributes (the forecast list
+                # is over the recorder's 16 KB limit), which showed N/A.
+                name: Own price 7-day average (with PV)
+                unit: c/kWh
+                float_precision: 2
+                yaxis_id: price
+                show:
+                  in_chart: false
+                  in_header: true
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const v = entity.attributes.week_avg_effective_eur_kwh;
+                  return v == null ? [] : [[Date.now(), v * 100]];
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Buy price, forecast (area)
+                yaxis_id: price
+                type: line
+                curve: stepline
+                color: 'red'
+                opacity: 0.22
+                stroke_width: 0
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                  in_legend: false
+                extend_to: false
+                data_generator: >
+                  const pts = (entity.attributes.forecast || [])
+                    .filter(f => f.consumer_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
+                    .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_spot_electricity_price
+                name: Buy price, published
+                yaxis_id: price
+                type: area
+                curve: stepline
+                color: 'darkred'
+                opacity: 0.7
+                stroke_width: 2
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                color_threshold:
+                  - value: 5
+                    color: '#16a34a'
+                  - value: 10
+                    color: '#84cc16'
+                  - value: 15
+                    color: '#eab308'
+                  - value: 20
+                    color: '#f97316'
+                  - value: 30
+                    color: '#dc2626'
+                extend_to: false
+                data_generator: >
+                  // 15-min published prices averaged to the hour; the last
+
+                  // hour is closed with an end point so its step is drawn.
+
+                  const tl = entity.attributes.timeline || [];
+
+                  const byHour = {};
+
+                  for (const t of tl) {
+                    const v = Number(t.price_eur_kwh);
+                    if (!t.timestamp || Number.isNaN(v)) continue;
+                    const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
+                    (byHour[h] = byHour[h] || []).push(v);
+                  }
+
+                  const pts = Object.keys(byHour).map(Number).sort((a, b) => a - b)
+                    .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_spot_electricity_selling_price
+                name: Sell price, published
+                yaxis_id: price
+                type: area
+                curve: stepline
+                color: 'darkgreen'
+                opacity: 0.45
+                stroke_width: 2
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: >
+                  // 15-min published prices averaged to the hour; the last
+
+                  // hour is closed with an end point so its step is drawn.
+
+                  const tl = entity.attributes.timeline || [];
+
+                  const byHour = {};
+
+                  for (const t of tl) {
+                    const v = Number(t.price_eur_kwh);
+                    if (!t.timestamp || Number.isNaN(v)) continue;
+                    const h = Math.floor(new Date(t.timestamp).getTime() / 3600000) * 3600000;
+                    (byHour[h] = byHour[h] || []).push(v);
+                  }
+
+                  const pts = Object.keys(byHour).map(Number).sort((a, b) => a - b)
+                    .map(h => [h, byHour[h].reduce((a, b) => a + b, 0) / byHour[h].length * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Buy price, forecast
+                yaxis_id: price
+                type: line
+                curve: smooth
+                color: 'red'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: >
+                  const pts = (entity.attributes.forecast || [])
+                    .filter(f => f.consumer_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
+                    .map(f => [new Date(f.timestamp).getTime(), f.consumer_eur_kwh * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Sell price, forecast
+                yaxis_id: price
+                type: line
+                curve: smooth
+                color: 'lightgreen'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: >
+                  const pts = (entity.attributes.forecast || [])
+                    .filter(f => f.sell_eur_kwh != null)
+                    // a forecast recomputed after the price was published is no
+                    // forecast: only the one issued before publication is shown
+                    .filter(f => f.forecast_origin !== 'recomputed')
+                    .map(f => [new Date(f.timestamp).getTime(), f.sell_eur_kwh * 100]);
+                  if (pts.length) pts.push([pts[pts.length - 1][0] + 3600000, pts[pts.length
+                  - 1][1]]);
+
+                  return pts;
+              - entity: sensor.spot_price_predictor_price_forecast
+                name: Wind at 120 m (weighted over Finnish wind farms)
+                yaxis_id: wind
+                type: line
+                curve: smooth
+                color: '#facc15'
+                stroke_width: 3
+                unit: m/s
+                float_precision: 1
+                show:
+                  legend_value: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  return (entity.attributes.forecast || [])
+                    .filter(f => f.wind != null)
+                    .map(f => [new Date(f.timestamp).getTime(), f.wind]);
+
+          # With PV set up: this household's own PV power (W), from the PV
+          # forecast sensor given in the settings or SPP's estimate for the
+          # panels. Only one of these two cards is shown at a time: a card
+          # cannot change its axis unit.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.spot_price_predictor_pv_power_forecast
+                state_not: [unavailable, unknown]
+            card:
+                type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Temperature in Finland and your PV power forecast (W)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Now
+                apex_config:
+                  chart:
+                    height: 220
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: temp
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Temperature (°C)
+                  - id: pv
+                    opposite: true
+                    min: 0
+                    decimals: 0
+                    apex_config:
+                      forceNiceScale: true
+                      title:
+                        text: PV power (W)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Temperature (weighted over Finland)
+                    yaxis_id: temp
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: °C
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.temp != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Your PV power, forecast (hourly mean)
+                    yaxis_id: pv
+                    type: area
+                    curve: smooth
+                    color: '#f59e0b'
+                    opacity: 0.3
+                    stroke_width: 2
+                    unit: W
+                    float_precision: 0
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      // null = no forecast for that hour, which is not zero
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.pv_power_w != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.pv_power_w]);
+
+          # Without PV: the Finnish average irradiance (W/m²), a model input.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.spot_price_predictor_pv_power_forecast
+                state: [unavailable, unknown]
+            card:
+                type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Temperature and solar irradiance in Finland (forecast inputs)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Now
+                apex_config:
+                  chart:
+                    height: 220
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: temp
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Temperature (°C)
+                  - id: solar
+                    opposite: true
+                    min: 0
+                    max: ~400
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: Solar irradiance (W/m²)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Temperature (weighted over Finland)
+                    yaxis_id: temp
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: °C
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.temp != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.temp]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    name: Solar irradiance (weighted over Finland)
+                    yaxis_id: solar
+                    type: area
+                    curve: smooth
+                    color: '#f59e0b'
+                    opacity: 0.3
+                    stroke_width: 2
+                    unit: W/m²
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.solar != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.solar]);
+
+  # ── View 2: daily cost by usage duration ─────────────────────────────
+  # D(k) = the average price of a day's k cheapest (or priciest) hours:
+  # what running a k-hour load at the best (or worst) time would cost.
+  # Days whose prices are published use the published prices. One dot per
+  # day, at midday; lines stop at the last day SPP has a full 24 hours for.
+  # Two charts with the same five lines and colours: the price you pay
+  # without PV, and with PV (own production valued at the selling price).
+  # Both share one y-axis scale (an invisible series spans both charts'
+  # values), so the same height means the same price in both.
+  # Delete the second chart if you have no PV: its lines are empty.
+  - title: Cost by duration
+    path: cost-by-duration
+    icon: mdi:cash-multiple
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Daily cost by usage duration (c/kWh)
+            graph_span: 7d
+            span:
+              start: day
+            apex_config:
+              chart:
+                height: 300
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              markers:
+                size: [6, 6, 6, 6, 6, 0]
+                strokeWidth: 0
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                enabledOnSeries: [0, 1, 2, 3, 4]
+                x:
+                  format: dddd dd.MM
+            yaxis:
+              - id: dk
+                min: ~0
+                decimals: 0
+                apex_config:
+                  forceNiceScale: true
+            series:
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Priciest 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#dc2626'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_peak_eur_kwh', CORRECTED = 'dk_peak_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Day average (24 h)
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#7c3aed'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 24;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest 8 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#2563eb'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 8;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#d97706'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest 1 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#059669'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_eur_kwh', CORRECTED = 'dk_cheap_corrected_eur_kwh', K = 1;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              # Invisible: two points spanning the lowest and highest value of
+              # BOTH cost charts (with and without PV). It is the same in both
+              # charts, so both get the same y-axis scale.
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Common scale
+                yaxis_id: dk
+                type: line
+                color: transparent
+                stroke_width: 0
+                show:
+                  legend_value: false
+                  in_legend: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh',
+                                  'dk_cheap_corrected_eur_kwh', 'dk_peak_corrected_eur_kwh',
+                                  'dk_cheap_pv_corrected_eur_kwh', 'dk_peak_pv_corrected_eur_kwh'];
+                  const days = entity.attributes.daily_forecast || [];
+                  const vals = [];
+                  for (const d of days) for (const f of FIELDS)
+                    for (const v of (d[f] || [])) if (Number.isFinite(v)) vals.push(v * 100);
+                  if (!days.length || !vals.length) return [];
+                  const t0 = new Date(days[0].date + 'T12:00:00').getTime();
+                  const t1 = new Date(days[days.length - 1].date + 'T12:00:00').getTime();
+                  return [[t0, Math.min(...vals)], [t1, Math.max(...vals)]];
+
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Daily cost by usage duration, with PV (c/kWh)
+            graph_span: 7d
+            span:
+              start: day
+            apex_config:
+              chart:
+                height: 300
+                toolbar:
+                  show: false
+                zoom:
+                  enabled: false
+              legend:
+                position: top
+                horizontalAlign: left
+              markers:
+                size: [6, 6, 6, 6, 6, 0]
+                strokeWidth: 0
+              xaxis:
+                tickAmount: 7
+                labels:
+                  formatter: |
+                    EVAL:function (v) {
+                      const d = new Date(v);
+                      return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                    }
+              tooltip:
+                shared: true
+                enabledOnSeries: [0, 1, 2, 3, 4]
+                x:
+                  format: dddd dd.MM
+            yaxis:
+              - id: dk
+                min: ~0
+                decimals: 0
+                apex_config:
+                  forceNiceScale: true
+            series:
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Priciest 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#dc2626'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_peak_pv_eur_kwh', CORRECTED = 'dk_peak_pv_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Day average (24 h)
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#7c3aed'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 24;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest 8 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#2563eb'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 8;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest 4 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#d97706'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 4;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Cheapest 1 h
+                yaxis_id: dk
+                type: line
+                curve: straight
+                color: '#059669'
+                stroke_width: 3
+                unit: c/kWh
+                float_precision: 1
+                show:
+                  legend_value: false
+                extend_to: false
+                data_generator: |
+                  const FIELD = 'dk_cheap_pv_eur_kwh', CORRECTED = 'dk_cheap_pv_corrected_eur_kwh', K = 1;
+                  const curve = d => d[CORRECTED] || d[FIELD] || [];
+                  return (entity.attributes.daily_forecast || [])
+                    .filter(d => curve(d).length >= K)
+                    .map(d => [new Date(d.date + 'T12:00:00').getTime(), curve(d)[K - 1] * 100]);
+              # Invisible: two points spanning the lowest and highest value of
+              # BOTH cost charts (with and without PV). It is the same in both
+              # charts, so both get the same y-axis scale.
+              - entity: sensor.spot_price_predictor_duration_forecast
+                name: Common scale
+                yaxis_id: dk
+                type: line
+                color: transparent
+                stroke_width: 0
+                show:
+                  legend_value: false
+                  in_legend: false
+                  in_header: false
+                extend_to: false
+                data_generator: |
+                  const FIELDS = ['dk_cheap_eur_kwh', 'dk_peak_eur_kwh',
+                                  'dk_cheap_pv_eur_kwh', 'dk_peak_pv_eur_kwh',
+                                  'dk_cheap_corrected_eur_kwh', 'dk_peak_corrected_eur_kwh',
+                                  'dk_cheap_pv_corrected_eur_kwh', 'dk_peak_pv_corrected_eur_kwh'];
+                  const days = entity.attributes.daily_forecast || [];
+                  const vals = [];
+                  for (const d of days) for (const f of FIELDS)
+                    for (const v of (d[f] || [])) if (Number.isFinite(v)) vals.push(v * 100);
+                  if (!days.length || !vals.length) return [];
+                  const t0 = new Date(days[0].date + 'T12:00:00').getTime();
+                  const t1 = new Date(days[days.length - 1].date + 'T12:00:00').getTime();
+                  return [[t0, Math.min(...vals)], [t1, Math.max(...vals)]];
+
+  # ── View 3: DtACI calibration diagnostics ────────────────────────────
+  # Needs the integration's `enable_dtaci_dk` option. Reads
+  # sensor.spot_price_predictor_duration_forecast.
+  #
+  # Layout: key figures, days inside/outside the band per k for D_cheap and
+  # D_peak, band half-width per k, per-k bias, a reconciliation table for seven statistics and the
+  # threshold reference. Differences from the pre-v2.22.3 card, kept on
+  # purpose:
+  #   * "Realized" is the MEASURED coverage since v2.22.3. Every figure shows
+  #     "–" instead of a template error while it is missing, and a short
+  #     status line explains a cold start until coverage exists.
+  #   * Charts map k onto the hours of today: apexcharts-card has only a time
+  #     axis, so a category axis or {x, y} points render nothing.
+  #   * Coverage per k is charted as day counts. The percentage is empty for
+  #     12 scored days and then moves in steps of 1/7, and the level DtACI
+  #     aims for is near 90 % at every k, so neither made a useful chart.
+  #   * The neighbour-zone table is gone: DtACI is FI-only since v2.11.8.
+  #
+  # Renders DtACI diagnostics directly from
+  # `sensor.spot_price_predictor_duration_forecast`'s diagnostic attributes.
+  # Requires the integration's `enable_dtaci_dk` toggle to be on.
+  #
+  # Required HACS frontend cards:
+  #   * apexcharts-card  (per-k coverage / width plots)
+  #   * markdown card    (KPI tiles + descriptions; built into HA)
+  #
+  # Sensor attributes consumed (all under
+  # `state_attr('sensor.spot_price_predictor_duration_forecast', '<key>')`):
+  #
+  #   dtaci_diagnostics          full per-zone dict, indexed [zones][<zone>]
+  #   dtaci_target_coverage      0.9
+  #   dtaci_fi_mean_coverage     REALISED coverage: share of the last (up to)
+  #                              30 warm days whose actual fell inside the
+  #                              band, averaged over the statistics that have
+  #                              at least 7 such days; null before that
+  #   dtaci_fi_coverage_instances  how many of the 48 have a realised figure
+  #   dtaci_fi_coverage_days     fewest warm days recorded by any statistic
+  #   dtaci_fi_mean_adaptive_level  1 - alpha: the level the calibrator is
+  #                              currently aiming for. A working parameter,
+  #                              NOT a measured coverage (v2.22.3)
+  #   dtaci_fi_mean_width_eur_kwh
+  #   dtaci_fi_warm_instances    n_updates >= min_warmup
+  #   dtaci_fi_total_instances   48   (24 cheap + 24 peak — schema since v2.5.1)
+  #   dtaci_coverage_expected_date  earliest day a realised coverage can
+  #                              appear if no day is missed (v2.22.10)
+  #   dtaci_cold_started_at      ISO timestamp of the last model-change reset,
+  #                              or None if the bundles were never invalidated
+  #
+  # Per-zone breakdown lives at
+  #   dtaci_diagnostics.zones.<zone>.per_k.<direction>.<k>.<param>
+  # where direction ∈ {cheap, peak}, k ∈ 1..24, param ∈
+  #   coverage (realised, null until 7 warm days), coverage_days,
+  #   coverage_days_inside (days whose actual fell inside the band, v2.22.11),
+  #   adaptive_level, alpha_agg, bias_ema, dominant_gamma,
+  #   weight_entropy_bits, half_width, n_updates, bias_warm
+  # ============================================================
+  - title: DtACI
+    path: dtaci
+    icon: mdi:gauge
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: vertical-stack
+            grid_options:
+              columns: 15
+              rows: auto
+            cards:
+              - type: markdown
+                content: |
+                  ## DtACI Online Calibration  ·  FI bundle
+                  Adaptive conformal inference applied per D(i) order statistic. Updated daily.
+                  {% set e = "sensor.spot_price_predictor_duration_forecast" %}
+                  {% set tgt = state_attr(e, "dtaci_target_coverage") %}
+                  {% set cov = state_attr(e, "dtaci_fi_mean_coverage") %}
+                  {% set wid = state_attr(e, "dtaci_fi_mean_width_eur_kwh") %}
+                  {% set warm = (state_attr(e, "dtaci_fi_warm_instances") or 0) > 0 %}
+
+                  |  |  |  |  |
+                  |---|---|---|---|
+                  | **Target** | **{{ ((tgt * 100) | round(0) | int) ~ " %" if tgt is not none else "–" }}** | **Realized** | **{{ ((cov * 100) | round(1)) ~ " %" if cov is not none else "collecting data" }}** |
+                  | **Mean width** | **{{ ((wid * 100) | round(2)) ~ " c/kWh" if wid is not none and warm else "collecting data" }}** | **Warm** | **{{ state_attr(e, "dtaci_fi_warm_instances") if state_attr(e, "dtaci_fi_warm_instances") is not none else "–" }} / {{ state_attr(e, "dtaci_fi_total_instances") if state_attr(e, "dtaci_fi_total_instances") is not none else "–" }}** |
+                  {% set nxt = state_attr(e, "dtaci_next_update_date") %}
+                  {% set last = state_attr(e, "dtaci_last_scored_date") %}
+
+                  **Daily update:** {{ "updates so far " ~ (state_attr(e, "dtaci_min_n_updates") if state_attr(e, "dtaci_min_n_updates") is not none else "–") }} · last scored day {{ last or "none yet" }} · {% if nxt %}next update when {{ nxt }} begins (its forecast is recorded){% elif state_attr(e, "dtaci_pending_dates") is none %}status needs v2.22.8{% else %}no forecast recorded yet: tomorrow's is recorded at the first update before about 13:45, then scored when tomorrow begins{% endif %}.
+                  {% set fi = ((state_attr(e, "dtaci_diagnostics") or {}).get("zones") or {}).get("fi") %}
+                  {% if cov is none %}
+
+                  <small>{{ state_attr(e, "dtaci_warmup_status") or "DtACI not enabled yet, or the first cycle has not run." }}{% set cold = state_attr(e, "dtaci_cold_started_at") %}{% if cold %} · reset on {{ cold[:10] }} after a model change{% endif %}.</small>
+                  {% endif %}
+                  {% if fi and fi.min_warmup is defined and cov is none %}
+                  {% set n = state_attr(e, "dtaci_min_n_updates") | int(0) %}
+                  {% set steps = [
+                    ("Band half-width chart and diagnostics table", fi.min_warmup),
+                    ("Charts of days inside and outside the band", fi.min_warmup + 1),
+                    ("Bias correction applied to the forecast", fi.bias_warmup_steps),
+                    ("Realized coverage in %", fi.min_warmup + fi.coverage_min_days),
+                  ] %}
+
+                  ### ⏳ Collecting data: {{ n }} {{ "day" if n == 1 else "days" }} scored
+                  Charts stay hidden until they have data to show.
+
+                  | Appears when ready | Scored days | Earliest date |
+                  |---|---|---|
+                  {% for name, need in steps if n < need -%}
+                  | {{ name }} | {{ n }} of {{ need }} | {{ (as_datetime(nxt) + timedelta(days=need - n - 1)).strftime("%Y-%m-%d") if nxt else "–" }} |
+                  {% endfor %}
+                  {% if states("sensor.spot_price_predictor_dtaci_scored_days") in ("unknown", "unavailable") %}
+
+                  **The charts need SPP v2.23.1 or later.** They stay hidden on an older release.
+                  {% endif %}
+                  {% endif %}
+              # Cards without data are hidden, not drawn empty or at zero. The
+              # thresholds are scored days: the first band exists after 5, the
+              # first day is checked against it at 6.
+              #
+              # Counts, not percentages: a count means something from the first
+              # day with a live band, while a percentage of a few days does not.
+              # Full green = the band held every day; about 1 day in 10 should
+              # be orange at the 90 % target.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 5
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "D_cheap(k): days the actual price fell inside the band"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    stacked: true
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' day' : ' days'); }
+                      # Under apex_config on purpose: the card's own `yaxis` scales to
+                      # the tallest single series and would clip the stack.
+                      yaxis:
+                        min: 0
+                        forceNiceScale: true
+                        title:
+                          text: days (last 30 at most)
+                        labels:
+                          formatter: |
+                            EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: inside the band
+                        type: column
+                        color: '#1D9E75'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : inside];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: outside the band
+                        type: column
+                        color: '#D9480F'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
+                          });
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 5
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "D_peak(k): days the actual price fell inside the band"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    stacked: true
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : val + (val === 1 ? ' day' : ' days'); }
+                      # Under apex_config on purpose: the card's own `yaxis` scales to
+                      # the tallest single series and would clip the stack.
+                      yaxis:
+                        min: 0
+                        forceNiceScale: true
+                        title:
+                          text: days (last 30 at most)
+                        labels:
+                          formatter: |
+                            EVAL: function (v) { return Number.isInteger(v) ? String(v) : ''; }
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: inside the band
+                        type: column
+                        color: '#1D9E75'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : inside];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: outside the band
+                        type: column
+                        color: '#D9480F'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            // Older releases publish no count; there it follows
+                            // from the percentage once that exists.
+                            const inside = r.coverage_days_inside != null ? r.coverage_days_inside
+                              : (r.coverage != null ? Math.round(r.coverage * r.coverage_days) : null);
+                            return [base + (k - 1) * 3600000, inside == null ? null : r.coverage_days - inside];
+                          });
+              # Exists from the first scored day, before any band is published.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: custom:apexcharts-card
+                    header:
+                      show: true
+                      title: "Band half-width by k (± consumer c/kWh)"
+                    graph_span: 24h
+                    span:
+                      start: day
+                    apex_config:
+                      chart:
+                        height: 280px
+                      plotOptions:
+                        bar:
+                          columnWidth: 75%
+                      dataLabels:
+                        enabled: false
+                      legend:
+                        position: top
+                        horizontalAlign: left
+                      xaxis:
+                        labels:
+                          datetimeUTC: false
+                          formatter: |
+                            EVAL: function (value, timestamp) {
+                              var ms = (timestamp != null) ? timestamp : value;
+                              return 'k=' + (new Date(ms).getHours() + 1);
+                            }
+                      tooltip:
+                        x:
+                          formatter: |
+                            EVAL: function (ms) { return 'k = ' + (new Date(ms).getHours() + 1); }
+                        'y':
+                          formatter: |
+                            EVAL: function (val) { return val == null ? '–' : '± ' + val.toFixed(2) + ' c/kWh'; }
+                      yaxis:
+                        min: 0
+                        decimalsInFloat: 1
+                        title:
+                          text: ± c/kWh
+                    series:
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: D_cheap
+                        type: column
+                        color: '#0EA5E9'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.cheap;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
+                          });
+                      - entity: sensor.spot_price_predictor_duration_forecast
+                        name: D_peak
+                        type: column
+                        color: '#EF4444'
+                        show:
+                          legend_value: false
+                        extend_to: false
+                        data_generator: |
+                          const diag = entity.attributes.dtaci_diagnostics;
+                          if (!diag || !diag.zones || !diag.zones.fi) return [];
+                          const per = diag.zones.fi.per_k.peak;
+                          const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                          return Array.from({length: 24}, (_, i) => i + 1).map(k => {
+                            const r = (per && per[k]) || {};
+                            return [base + (k - 1) * 3600000, r.n_updates > 0 ? r.half_width * 100 : null];
+                          });
+              # The bias is a real measurement from the first scored day, so its chart
+              # stays visible, marked provisional until the correction is applied.
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    below: 7
+                card:
+                    type: markdown
+                    content: |
+                      ⏳ **Bias below is provisional:** measured on {{ states("sensor.spot_price_predictor_dtaci_scored_days") }} of the 7 scored days needed. It is not applied to the forecast yet.
+              - type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: Per-k bias EMA  (consumer c/kWh)
+                graph_span: 24h
+                span:
+                  start: day
+                apex_config:
+                  chart:
+                    height: 420px
+                  dataLabels:
+                    enabled: false
+                  stroke:
+                    show: true
+                    width: 1
+                  xaxis:
+                    labels:
+                      datetimeUTC: false
+                      formatter: |
+                        EVAL: function (value, timestamp) {
+                          var ms = (timestamp != null) ? timestamp : value;
+                          return 'k=' + (new Date(ms).getHours() + 1);
+                        }
+                  yaxis:
+                    decimalsInFloat: 2
+                series:
+                  - entity: sensor.spot_price_predictor_duration_forecast
+                    name: D_cheap
+                    type: column
+                    color: '#0EA5E9'
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      const diag = entity.attributes.dtaci_diagnostics;
+                      if (!diag || !diag.zones || !diag.zones.fi) return [];
+                      const per = diag.zones.fi.per_k.cheap;
+                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                      return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                        base + (k - 1) * 3600000,
+                        per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
+                      ]);
+                  - entity: sensor.spot_price_predictor_duration_forecast
+                    name: D_peak
+                    type: column
+                    color: '#EF4444'
+                    show:
+                      legend_value: false
+                    extend_to: false
+                    data_generator: |
+                      const diag = entity.attributes.dtaci_diagnostics;
+                      if (!diag || !diag.zones || !diag.zones.fi) return [];
+                      const per = diag.zones.fi.per_k.peak;
+                      const b = new Date(); b.setHours(0, 0, 0, 0); const base = b.getTime();
+                      return Array.from({length: 24}, (_, i) => i + 1).map(k => [
+                        base + (k - 1) * 3600000,
+                        per && per[k] && per[k].bias_ema != null ? per[k].bias_ema * 100 : null
+                      ]);
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: markdown
+                    content: |
+                      {% set d = state_attr("sensor.spot_price_predictor_duration_forecast", "dtaci_diagnostics") %}
+                      {% set pk = d.zones.fi.per_k if (d and d.zones and d.zones.fi and d.zones.fi.per_k) else none %}
+                      {% if pk %}
+                      {% set series = [
+                        ("Cheap(1)", pk.cheap[1]),
+                        ("Cheap(4)", pk.cheap[4]),
+                        ("Cheap(8)", pk.cheap[8]),
+                        ("Average(24)", pk.cheap[24]),
+                        ("Peak(8)", pk.peak[8]),
+                        ("Peak(4)", pk.peak[4]),
+                        ("Peak(1)", pk.peak[1]),
+                      ] %}
+                      ### D(k) reconciliation diagnostics · FI
+
+                      | Metric |{% for name, s in series %} {{ name }} |{% endfor %}
+                      |---|{% for name, s in series %}---:|{% endfor %}
+                      | n_updates |{% for name, s in series %} {{ s.n_updates if s else "–" }} |{% endfor %}
+                      | warm? |{% for name, s in series %} {{ ("✅" if s.bias_warm else "🟡") if s else "–" }} |{% endfor %}
+                      | coverage % |{% for name, s in series %} {{ ((s.coverage * 100) | round(1)) if s and s.coverage is not none else ("⏳ " ~ s.coverage_days ~ "/7 days" if s else "–") }} |{% endfor %}
+                      | α_agg (→0.10) |{% for name, s in series %} {{ (s.alpha_agg | round(3)) if s and s.alpha_agg is not none else "–" }} |{% endfor %}
+                      | bias_ema c/kWh |{% for name, s in series %} {{ ((s.bias_ema * 100) | round(2)) if s and s.bias_ema is not none else "–" }} |{% endfor %}
+                      | dominant γ |{% for name, s in series %} `{{ s.dominant_gamma if s else "–" }}` |{% endfor %}
+                      | entropy bits |{% for name, s in series %} {{ (s.weight_entropy_bits | round(2)) if s and s.weight_entropy_bits is not none else "–" }} |{% endfor %}
+                      | half-width c/kWh |{% for name, s in series %} {{ ((s.half_width * 100) | round(2)) if s and s.half_width is not none else "–" }} |{% endfor %}
+                      {% else %}
+                      Awaiting first reconciliation cycle. Each forecast/actual day-pair
+                      adds one update; full warm-up takes ~14 days.
+                      {% endif %}
+              - type: conditional
+                conditions:
+                  - condition: numeric_state
+                    entity: sensor.spot_price_predictor_dtaci_scored_days
+                    above: 4
+                card:
+                    type: markdown
+                    content: |
+                      ### Threshold reference
+
+                      | Parameter | OK | Warning | Critical | Source |
+                      |---|---|---|---|---|
+                      | Coverage | ≥ 87 % | 85–87 % | < 85 % > 7 d | G&C 2024 |
+                      | \|bias_ema\| | < 1 c/kWh | 1–3 c/kWh | > 3 c/kWh | Uniejewski 2016 |
+                      | \|alpha_agg − α\| | < 0.02 | 0.02–0.05 | > 0.05 persist. | G&C 2024 |
+                      | Dominant γ | < 0.003 | 0.02–0.05 | > 0.05 / 10× jump | G&C 2024 §4 |
+                      | Width ratio | 0.5–2× base | — | > 2× / < 0.5× | G&R 2007 |
+                      | Weight entropy | < 1.5 bits | 1.5–3 bits | > 3 bits (max ≈ 3.91 for M=15) | CBL 2006 |
+
+                      Citations: Gibbs & Candès JMLR 25 (2024) · Uniejewski et al.
+                      Energy Economics 2016 · Gneiting & Raftery JASA 2007 ·
+                      Cesa-Bianchi & Lugosi 2006.
+
+  # ── View 4: FI–SE1 term, live score ──────────────────────────────────
+  # v2.22.0 adds an FI–SE1 price-coupling term, on by default since
+  # v2.23.0. In shadow mode the forecast in use is the one WITHOUT the
+  # term. In both modes the two are issued and scored against the
+  # published price every day. Reads
+  # sensor.spot_price_predictor_price_forecast:
+  #   se1_term  {mode, applied, reason, score}; score has `since`,
+  #             `pending_days` and, per segment (all, top = published
+  #             >= 123.5 EUR/MWh, lead_day_1..7): hours, mae_without,
+  #             mae_with, change_pct, bias_without, bias_with
+  #   forecast  rows with se1_eur_mwh, fi_with_se1_eur_mwh,
+  #             fi_without_se1_eur_mwh while the term runs, and
+  #             published_spot_eur_mwh once the day's prices are out.
+  # The term helps when, over at least four weeks, all hours are better
+  # and the top hours no more than 2 % worse (docs/PLAN_SE1_TERM.md).
+  - title: SE1 term
+    path: se1
+    icon: mdi:scale-balance
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: vertical-stack
+            grid_options:
+              columns: 15
+              rows: auto
+            cards:
+              - type: markdown
+                content: |
+                  ## FI–SE1 coupling term · live score
+                  {%- set t = state_attr("sensor.spot_price_predictor_price_forecast", "se1_term") or {} %}
+                  {%- set s = t.get("score") or {} %}
+                  {%- set a = s.get("all") or {} %}
+                  {%- set top = s.get("top") or {} %}
+                  {%- set days = ((as_timestamp(now()) - as_timestamp((s.get("since") or "")[:10] ~ "T00:00:00+00:00")) / 86400) | int if s.get("since") else 0 %}
+                  **Mode:** {{ t.get("mode") or "–" }} · **this update:** {{ "applied" if t.get("applied") else "not applied" }}{% if t.get("reason") %} ({{ t.get("reason") }}){% endif %}
+
+                  Scored since {{ (s.get("since") or "")[:10] if s.get("since") else "–" }} ({{ days }} days) · {{ s.get("pending_days") or 0 }} forecast day(s) still maturing.
+
+                  | Does it help? | Needed | Now | |
+                  |---|---|---|---|
+                  | Scored period | ≥ 28 days | {{ days }} days | {{ "✅" if days >= 28 else "⏳" }} |
+                  | All hours, MAE change | < 0 % | {{ (a.get("change_pct") ~ " %") if a.get("change_pct") is not none else "–" }} | {{ "–" if a.get("change_pct") is none else ("✅" if a.get("change_pct") < 0 else "❌") }} |
+                  | Top hours, MAE change | ≤ +2 % | {{ (top.get("change_pct") ~ " %") if top.get("change_pct") is not none else "–" }} | {{ "–" if top.get("change_pct") is none else ("✅" if top.get("change_pct") <= 2 else "❌") }} |
+
+                  | Segment | Hours | MAE without | MAE with | Change | Bias without | Bias with |
+                  |---|--:|--:|--:|--:|--:|--:|
+                  {%- for seg in ["all", "top", "lead_day_1", "lead_day_2", "lead_day_3", "lead_day_4", "lead_day_5", "lead_day_6", "lead_day_7"] %}
+                  {%- set r = s.get(seg) or {} %}
+                  | {{ seg | replace("lead_day_", "day ") }} | {{ r.get("hours") or 0 }} | {{ r.get("mae_without") if r.get("mae_without") is not none else "–" }} | {{ r.get("mae_with") if r.get("mae_with") is not none else "–" }} | {{ (r.get("change_pct") ~ " %") if r.get("change_pct") is not none else "–" }} | {{ r.get("bias_without") if r.get("bias_without") is not none else "–" }} | {{ r.get("bias_with") if r.get("bias_with") is not none else "–" }} |
+                  {%- endfor %}
+
+                  <small>MAE and bias in EUR/MWh against the published spot price; bias = forecast − published. "Top" = hours published at ≥ 123.5 EUR/MWh.</small>
+              - type: custom:apexcharts-card
+                header:
+                  show: true
+                  title: FI forecast with and without the SE1 term (EUR/MWh)
+                graph_span: 7d
+                span:
+                  start: day
+                now:
+                  show: true
+                  label: Now
+                apex_config:
+                  chart:
+                    height: 320
+                    toolbar:
+                      show: false
+                    zoom:
+                      enabled: false
+                  legend:
+                    position: top
+                    horizontalAlign: left
+                  xaxis:
+                    tickAmount: 7
+                    labels:
+                      formatter: |
+                        EVAL:function (v) {
+                          const d = new Date(v);
+                          return d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'numeric'});
+                        }
+                  tooltip:
+                    shared: true
+                    x:
+                      format: ddd dd.MM HH:mm
+                yaxis:
+                  - id: price
+                    decimals: 0
+                    apex_config:
+                      forceNiceScale: true
+                      title:
+                        text: Spot (EUR/MWh)
+                series:
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: Published spot
+                    type: area
+                    curve: smooth
+                    color: '#6b7280'
+                    stroke_width: 1
+                    opacity: 0.35
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.published_spot_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.published_spot_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: FI forecast without the term
+                    type: line
+                    curve: smooth
+                    color: '#dc2626'
+                    stroke_width: 3
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.fi_without_se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.fi_without_se1_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: FI forecast with the term
+                    type: line
+                    curve: smooth
+                    color: '#7c3aed'
+                    stroke_width: 3
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.fi_with_se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.fi_with_se1_eur_mwh]);
+                  - entity: sensor.spot_price_predictor_price_forecast
+                    yaxis_id: price
+                    name: SE1 forecast
+                    type: line
+                    curve: smooth
+                    color: '#2563eb'
+                    stroke_width: 2
+                    unit: EUR/MWh
+                    float_precision: 1
+                    show:
+                      legend_value: false
+                      in_header: false
+                    extend_to: false
+                    data_generator: |
+                      return (entity.attributes.forecast || [])
+                        .filter(f => f.se1_eur_mwh != null)
+                        .map(f => [new Date(f.timestamp).getTime(), f.se1_eur_mwh]);

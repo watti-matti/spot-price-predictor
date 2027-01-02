@@ -13,6 +13,9 @@
 # Every view works on a default installation; what is not set up (PV,
 # PV selling, DtACI) is simply empty. Needs v2.22.12 or later.
 #
+# You do not need this file: SPP makes the same dashboard itself when you
+# choose its language in SPP's settings. Use this one to edit it.
+#
 # How to use:
 #   A. As a dashboard: Settings → Dashboards → Add Dashboard → New
 #      dashboard from scratch → ⋮ → Edit → ⋮ → Raw configuration editor →

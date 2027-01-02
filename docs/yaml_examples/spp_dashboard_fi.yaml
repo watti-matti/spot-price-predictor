@@ -3,6 +3,9 @@
 # Ennuste · Hinta käyttöajan mukaan · DtACI · SE1-termi
 # ════════════════════════════════════════════════════════════════════════
 #
+# Et tarvitse tätä tiedostoa: SPP tekee saman kojelaudan itse, kun valitset
+# sen asetuksissa kojelaudan kielen. Käytä tätä, jos haluat muokata sitä.
+#
 # Käyttöönotto:
 #   1. Asenna HACSista (Frontend) kortti apexcharts-card.
 #   2. Asetukset → Kojelaudat → Lisää kojelauta → Uusi kojelauta alusta.

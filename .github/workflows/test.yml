@@ -37,3 +37,27 @@ jobs:
 
       - name: Syntax check all Python files
         run: python -m py_compile custom_components/spot_price_predictor/*.py
+
+  home-assistant:
+    # A real Home Assistant, which tests/ does without: setup, the settings
+    # and the dashboard that SPP makes.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # Home Assistant has required Python 3.14 since 2026.3. With 3.13
+          # pip silently installs an older Home Assistant.
+          python-version: "3.14"
+          cache: pip
+      - name: Install the Home Assistant test harness
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest-homeassistant-custom-component
+          # The library versions that this Home Assistant release pins.
+          constraints=$(python -c "import pathlib, homeassistant; print(pathlib.Path(homeassistant.__file__).with_name('package_constraints.txt'))")
+          pip install -c "$constraints" pytest-homeassistant-custom-component home-assistant-frontend numpy
+          python -c "import homeassistant.const as c; print('Home Assistant', c.__version__)"
+      - name: Set up SPP and its dashboard
+        run: python -m pytest -v -o asyncio_mode=auto -o pythonpath=. -p no:cacheprovider tests_ha/

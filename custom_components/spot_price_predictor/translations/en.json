@@ -2,9 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "Select Region",
-        "description": "Choose the electricity market region for spot price prediction.",
+        "title": "Language and region",
+        "description": "Choose the electricity market region for spot price prediction. SPP adds its dashboard, /spp-home, to the sidebar in the language you choose here; Home Assistant's own language does not matter. The charts need apexcharts-card from HACS (Frontend).",
         "data": {
+          "language": "🌐 Dashboard language / Kojelaudan kieli",
           "region": "Region"
         }
       },
@@ -26,7 +27,7 @@
       },
       "optional_apis": {
         "title": "Optional Data Sources",
-        "description": "Cross-border prices improve predictions using Swedish and Estonian price data — no API key needed. A Fingrid API key is recommended: it supplies nuclear availability and Fingrid's day-ahead consumption, wind and solar forecasts. Without it the model assumes all nuclear units are running, so forecasts are less accurate during outages. The key is free from data.fingrid.fi.\n\nApexCharts dashboard example: https://github.com/watti-matti/spot-price-predictor/blob/main/docs/yaml_examples/spp_dashboard.yaml",
+        "description": "Cross-border prices improve predictions using Swedish and Estonian price data — no API key needed. A Fingrid API key is recommended: it supplies nuclear availability and Fingrid's day-ahead consumption, wind and solar forecasts. Without it the model assumes all nuclear units are running, so forecasts are less accurate during outages. The key is free from data.fingrid.fi.",
         "data": {
           "fingrid_api_key": "Fingrid API key (recommended, free at data.fingrid.fi)",
           "enable_neighbor_prices": "Enable cross-border price data (Sweden SE1/SE3, Estonia)",
@@ -62,8 +63,9 @@
     "step": {
       "init": {
         "title": "Spot Price Predictor Settings",
-        "description": "Change your operator, tariffs, or API configuration. Select 'Custom' as operator to use your own day/night rates.",
+        "description": "Change your operator, tariffs, or API configuration. Select 'Custom' as operator to use your own day/night rates. SPP adds its dashboard, /spp-home, to the sidebar in the language you choose here; Home Assistant's own language does not matter. The charts need apexcharts-card from HACS (Frontend).",
         "data": {
+          "language": "🌐 Dashboard language / Kojelaudan kieli",
           "operator": "Operator",
           "seller_margin": "Energy seller's margin (EUR/kWh, excl. VAT, from your contract)",
           "custom_day_rate": "Day transfer rate (EUR/kWh, excl. VAT)",

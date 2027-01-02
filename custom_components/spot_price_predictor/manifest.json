@@ -5,6 +5,8 @@
     "@watti-matti"
   ],
   "after_dependencies": [
+    "frontend",
+    "lovelace",
     "recorder"
   ],
   "config_flow": true,
@@ -13,7 +15,7 @@
   "requirements": [
     "numpy>=1.24"
   ],
-  "version": "2.23.2",
+  "version": "2.24.0",
   "iot_class": "cloud_polling",
   "integration_type": "service"
 }
