@@ -309,3 +309,17 @@ API_NORDPOOL_UMM = "https://ummapi.nordpoolgroup.com/messages"
 UMM_FUEL_TYPE_NUCLEAR = 14
 UMM_AREA_FINLAND = "FI"
 FINNISH_NUCLEAR_CAPACITY_MW = 4394
+
+# ---------------------------------------------------------------------------
+# Language of SPP's own dashboard, /spp-home (see dashboard.py). SPP's own
+# setting: Home Assistant's system language does not matter. "none", or no
+# value in an entry from before v2.24.0: SPP makes no dashboard.
+# ---------------------------------------------------------------------------
+CONF_LANGUAGE = "language"
+NO_DASHBOARD = "none"
+LANGUAGES = ("fi", "en")
+LANGUAGE_CHOICES = {
+    "fi": "Suomi",
+    "en": "English",
+    NO_DASHBOARD: "Ei kojelautaa / No dashboard",
+}

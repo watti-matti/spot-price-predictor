@@ -1,4 +1,4 @@
-"""Builds the Finnish example dashboard from the English one.
+"""Builds the Finnish dashboard from the English one, and SPP's copies.
 
     python scripts/build_dashboard_fi.py
 
@@ -16,11 +16,17 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "docs" / "yaml_examples"
 SOURCE = EXAMPLES / "spp_dashboard.yaml"
 TARGET = EXAMPLES / "spp_dashboard_fi.yaml"
 
+#: The same two files, where SPP reads its own dashboard (dashboard.py).
+SHIPPED = EXAMPLES.parents[1] / "custom_components" / "spot_price_predictor" / "dashboards"
+
 HEADER = """\
 # ════════════════════════════════════════════════════════════════════════
 # Spot Price Predictor — esimerkkinäkymä suomeksi: neljä välilehteä
 # Ennuste · Hinta käyttöajan mukaan · DtACI · SE1-termi
 # ════════════════════════════════════════════════════════════════════════
+#
+# Et tarvitse tätä tiedostoa: SPP tekee saman kojelaudan itse, kun valitset
+# sen asetuksissa kojelaudan kielen. Käytä tätä, jos haluat muokata sitä.
 #
 # Käyttöönotto:
 #   1. Asenna HACSista (Frontend) kortti apexcharts-card.
@@ -205,4 +211,8 @@ def build(source: str) -> str:
 
 if __name__ == "__main__":
     TARGET.write_text(build(SOURCE.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
-    print(f"wrote {TARGET.name}")
+    SHIPPED.mkdir(exist_ok=True)
+    for file, name in ((SOURCE, "en.yaml"), (TARGET, "fi.yaml")):
+        text = file.read_text(encoding="utf-8")
+        (SHIPPED / name).write_text(text, encoding="utf-8", newline="\n")
+    print(f"wrote {TARGET.name} and {SHIPPED.name}/en.yaml, fi.yaml")

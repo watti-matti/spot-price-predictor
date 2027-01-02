@@ -14,6 +14,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api_client import SpotPriceApiClient
 from .const import (
     DOMAIN,
+    CONF_LANGUAGE,
+    LANGUAGE_CHOICES,
+    NO_DASHBOARD,
     CONF_REGION,
     CONF_OPERATOR,
     CONF_FINGRID_API_KEY,
@@ -97,12 +100,17 @@ class SpotPricePredictorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.FlowResult:
-        """Step 1: Select region."""
+        """Step 1: Select the dashboard's language and the region."""
         if user_input is not None:
+            self._data[CONF_LANGUAGE] = user_input[CONF_LANGUAGE]
             self._data[CONF_REGION] = user_input[CONF_REGION]
             return await self.async_step_operator()
 
+        finnish = str(self.hass.config.language or "").lower().startswith("fi")
         schema = vol.Schema({
+            vol.Required(
+                CONF_LANGUAGE, default="fi" if finnish else "en"
+            ): vol.In(LANGUAGE_CHOICES),
             vol.Required(CONF_REGION, default="finland"): vol.In(
                 {k: v for k, v in REGIONS.items()}
             ),
@@ -362,6 +370,9 @@ class SpotPriceOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 # Update the config entry data
                 new_data = dict(self._config_entry.data)
+                new_data[CONF_LANGUAGE] = user_input.get(
+                    CONF_LANGUAGE, new_data.get(CONF_LANGUAGE, NO_DASHBOARD)
+                )
                 new_data[CONF_OPERATOR] = user_input.get(
                     CONF_OPERATOR, new_data.get(CONF_OPERATOR, "elenia")
                 )
@@ -458,6 +469,10 @@ class SpotPriceOptionsFlow(config_entries.OptionsFlow):
         operator_options = {k: v["name"] for k, v in OPERATORS.items()}
 
         schema = vol.Schema({
+            vol.Required(
+                CONF_LANGUAGE,
+                default=current.get(CONF_LANGUAGE, NO_DASHBOARD),
+            ): vol.In(LANGUAGE_CHOICES),
             vol.Required(
                 CONF_OPERATOR,
                 default=current.get(CONF_OPERATOR, "elenia"),

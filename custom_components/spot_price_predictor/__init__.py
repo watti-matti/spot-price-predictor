@@ -15,6 +15,7 @@ import homeassistant.helpers.config_validation as cv
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SpotPriceCoordinator
+from .dashboard import async_update_dashboard, remove_dashboard
 from .model import SpotPriceModel, DEFAULT_COEFS_PATH
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +47,8 @@ RETRAIN_SCHEMA = vol.Schema({
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Spot Price Predictor from a config entry."""
     hass.data.setdefault(DOMAIN, {})
+    # Before the first fetch, which may fail: the page is then there, empty.
+    await async_update_dashboard(hass, entry)
 
     try:
         model = await SpotPriceModel.async_load()
@@ -104,6 +107,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_remove(DOMAIN, SERVICE_RETRAIN_MODELS)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The integration was deleted: take its dashboard away."""
+    remove_dashboard(hass)
 
 
 async def _async_update_listener(

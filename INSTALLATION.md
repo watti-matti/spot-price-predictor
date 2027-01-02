@@ -21,9 +21,9 @@ Add it, then search HACS for **Spot Price Predictor** and download it. Restart H
 
 The setup wizard has **four steps**. Only the first two need any thought; the last two can be accepted as-is.
 
-### Step 1 — Region
+### Step 1 — Language and region
 
-One field. `finland` is the only region currently shipped, and it is the default. Continue.
+Choose the language of SPP's dashboard: **Suomi**, **English**, or **no dashboard**. It does not depend on Home Assistant's own language. `finland` is the only region currently shipped, and it is the default.
 
 ### Step 2 — Operator and pricing
 
@@ -106,11 +106,22 @@ Open **Price Forecast** and check its attributes: `forecast` should hold ~170 ho
 
 The first forecast appears within a few minutes. Bias correction needs a few days of realised prices before it starts adjusting — see the note below.
 
-## 4. Dashboard (optional)
+## 4. Dashboard
 
-Use [`docs/yaml_examples/spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml): one dashboard with four views under a single sidebar entry: **Forecast** (published and forecast price with wind, plus temperature and your PV power in W, or the Finnish solar irradiance if you have no PV), **Cost by duration** (D(k) with and without PV), **DtACI** (calibration of the D(k) bands) and **SE1 term** (the FI–SE1 term's live score, showing whether it helps). Paste it into a new dashboard's raw configuration editor; it needs `custom:apexcharts-card` from HACS.
+SPP adds its dashboard, **Spot Price Predictor** (`/spp-home`), to the sidebar in the language you chose in setup. The charts need `apexcharts-card` from HACS (Frontend). It has four views:
 
-**Suomeksi:** sama näkymä suomenkielisenä on tiedostossa [`docs/yaml_examples/spp_dashboard_fi.yaml`](docs/yaml_examples/spp_dashboard_fi.yaml).
+- **Forecast**: published and forecast price with wind, plus temperature and your PV power in W, or the Finnish solar irradiance if you have no PV.
+- **Cost by duration**: D(k) with and without PV.
+- **DtACI**: calibration of the D(k) bands.
+- **SE1 term**: the FI–SE1 term's live score, showing whether it helps.
+
+**To change the language**, or to add or remove the dashboard: **Settings → Devices & Services → Spot Price Predictor → Configure → 🌐 Dashboard language / Kojelaudan kieli**. Home Assistant's own language does not matter. Reload a page that is open.
+
+**If you updated from a version before v2.24.0**, SPP adds no dashboard until you choose a language there. You can then delete a dashboard you pasted earlier.
+
+**To edit the dashboard**, paste [`spp_dashboard.yaml`](docs/yaml_examples/spp_dashboard.yaml) into a dashboard of your own (⋮ → Raw configuration editor). `/spp-home` itself cannot be edited, but it is updated with SPP.
+
+**Suomeksi:** SPP lisää kojelaudan sivupalkkiin itse. Valitse kieli kohdassa **Asetukset → Laitteet ja palvelut → Spot Price Predictor → Määritä → 🌐 Kojelaudan kieli / Dashboard language** ja lataa avoinna oleva sivu uudelleen. Jos haluat muokata kojelautaa, liitä [`spp_dashboard_fi.yaml`](docs/yaml_examples/spp_dashboard_fi.yaml) omaan kojelautaasi.
 
 ---
 
