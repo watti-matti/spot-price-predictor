@@ -33,6 +33,11 @@ HEADER = """\
 # Aurinkosähkön, myyntihinnan ja DtACI:n tiedot näkyvät vain, jos ne on
 # otettu käyttöön integraation asetuksissa.
 #
+# Puuttuuko kaavio, vaikka tiedot ovat olemassa? Home Assistant on voinut
+# lisätä alueen nimen päivityksessä tulleen anturin tunnukseen, esim.
+# sensor.koti_spot_price_predictor_pv_power_forecast. Avaa anturi →
+# asetukset → entiteetin tunnus (Entity ID) ja poista alueen nimi.
+#
 # Tiedosto on tehty englanninkielisestä (spp_dashboard.yaml) ohjelmalla
 # scripts/build_dashboard_fi.py. Älä muokkaa tätä projektissa käsin.
 # ════════════════════════════════════════════════════════════════════════

@@ -22,6 +22,11 @@
 #
 # Requires: custom:apexcharts-card (HACS → Frontend).
 #
+# A chart missing or empty although its data exists? Home Assistant may have
+# put your area's name into the id of a sensor that an update added, e.g.
+# sensor.home_spot_price_predictor_pv_power_forecast. Open the sensor →
+# settings → Entity ID, and remove the area's name.
+#
 # Entities (default names; rename here if yours differ):
 #   sensor.spot_price_predictor_price_forecast
 #       forecast[]: timestamp, consumer_eur_kwh, sell_eur_kwh*, wind, temp,
