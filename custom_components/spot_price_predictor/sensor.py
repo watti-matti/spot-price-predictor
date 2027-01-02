@@ -87,6 +87,14 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
+# Every sensor names its own entity id. Otherwise Home Assistant builds the
+# id of a new sensor from the device's area as well ("sensor.home_spot_
+# price_predictor_…" for a device in the area Home), and the dashboards,
+# which use these ids, do not find it. Ids that are already registered keep
+# their name.
+ENTITY_ID_PREFIX = "sensor.spot_price_predictor_"
+
+
 def _device_info(entry: ConfigEntry) -> dict[str, Any]:
     """Shared device info for all sensors."""
     return {
@@ -143,6 +151,7 @@ class PriceForecastSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_price_forecast"
+        self.entity_id = f"{ENTITY_ID_PREFIX}price_forecast"
         self._entry = entry
 
     @property
@@ -234,6 +243,7 @@ class EffectiveWindSpeedSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_effective_wind_speed"
+        self.entity_id = f"{ENTITY_ID_PREFIX}effective_wind_speed"
         self._entry = entry
 
     @property
@@ -479,6 +489,7 @@ class DurationForecastSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_duration_forecast"
+        self.entity_id = f"{ENTITY_ID_PREFIX}duration_forecast"
         self._entry = entry
 
     @property
@@ -863,6 +874,7 @@ class SpotElectricityPriceSensor(_FollowsNordpoolEntity, CoordinatorEntity, Sens
     def __init__(self, coordinator, entry: ConfigEntry, hass: HomeAssistant) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_spot_electricity_price"
+        self.entity_id = f"{ENTITY_ID_PREFIX}spot_electricity_price"
         self._entry = entry
         self._hass = hass
 
@@ -916,6 +928,7 @@ class SpotElectricitySellingPriceSensor(_FollowsNordpoolEntity, CoordinatorEntit
     def __init__(self, coordinator, entry: ConfigEntry, hass: HomeAssistant) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_spot_electricity_selling_price"
+        self.entity_id = f"{ENTITY_ID_PREFIX}spot_electricity_selling_price"
         self._entry = entry
         self._hass = hass
 
@@ -979,6 +992,7 @@ class PvPowerForecastSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_pv_power_forecast"
+        self.entity_id = f"{ENTITY_ID_PREFIX}pv_power_forecast"
         self._entry = entry
 
     async def async_added_to_hass(self) -> None:
@@ -1036,6 +1050,7 @@ class DtaciScoredDaysSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator: SpotPriceCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_dtaci_scored_days"
+        self.entity_id = f"{ENTITY_ID_PREFIX}dtaci_scored_days"
         self._entry = entry
 
     @property
